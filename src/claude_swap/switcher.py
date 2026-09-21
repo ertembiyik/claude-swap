@@ -1277,6 +1277,55 @@ class ClaudeAccountSwitcher:
         """Pre-commit clear that raises when the key still reads non-empty."""
         self._store.delete_account_credentials_strict(account_num, email)
 
+    def _app_profile_managers(self) -> list:
+        """Whatever keeps a per-account app profile in a directory named
+        after the slot number, which swap and move therefore take along."""
+        return [self._chrome_manager()]
+
+    def _ensure_app_profiles_closed(
+        self, account_num: str, email: str, action: str
+    ) -> None:
+        """Refuse ``action`` while one of the account's app windows is open:
+        its profile directory is about to be renamed under it."""
+        for manager in self._app_profile_managers():
+            manager.ensure_closed(account_num, email, action)
+
+    def _relocate_app_profiles(
+        self, moves: list[tuple[str, str, str]], done: list
+    ) -> None:
+        """Take the app profiles of every ``(old slot, new slot, email)`` to
+        the new slot number.
+
+        Unlike a session profile, which ``setup_session`` rebuilds from the
+        relocated backups, an app profile holds a login nothing else has: one
+        that stays behind is deleted with the old slot's files. So a profile
+        that cannot be moved fails the swap or move instead of being skipped.
+        ``done`` collects the managers that finished, for
+        :meth:`_restore_app_profiles`.
+
+        Raises:
+            SessionError: a profile could not be moved; that manager's own
+                renames are already undone.
+        """
+        for manager in self._app_profile_managers():
+            manager.relocate_profiles(moves)
+            done.append(manager)
+
+    def _restore_app_profiles(
+        self, moves: list[tuple[str, str, str]], done: list
+    ) -> None:
+        """Put back what :meth:`_relocate_app_profiles` moved, best effort,
+        after a swap or move failed before its commit."""
+        back = [(new, old, email) for old, new, email in moves]
+        for manager in reversed(done):
+            try:
+                manager.relocate_profiles(back)
+            except SessionError as e:
+                self._logger.error(
+                    f"App profile not moved back after a failed swap/move: {e}"
+                )
+        done.clear()
+
     def _delete_account_files(self, account_num: str, email: str) -> None:
         """Delete all backup files for an account (credentials + config).
 
@@ -1290,11 +1339,28 @@ class ClaudeAccountSwitcher:
             SessionError: a live session-mode instance is using this account.
         """
         self._ensure_no_live_session(account_num, email, "the operation")
+        chrome = self._chrome_manager()
+        chrome.ensure_closed(account_num, email, "the operation")
+        # The Chrome profile goes first: it holds a login of its own, so one
+        # that fails to delete must leave the account in place to retry.
+        chrome.delete_profile(account_num, email)
         self._delete_account_credentials(account_num, email)
         config_file = self.configs_dir / f".claude-config-{account_num}-{email}.json"
         if config_file.exists():
             config_file.unlink()
         self._delete_session_profile(account_num, email)
+
+    def _desktop_manager(self):
+        """The account's Claude Desktop windows and profiles (see desktop.py)."""
+        from claude_swap.desktop import DesktopManager
+
+        return DesktopManager(self)
+
+    def _chrome_manager(self):
+        """The account's Chrome browsers and profiles (see chrome.py)."""
+        from claude_swap.chrome import ChromeManager
+
+        return ChromeManager(self)
 
     def _prune_mappings(self, email: str, org_uuid: str) -> None:
         """Drop directory mappings for an identity that no longer has a slot.
@@ -1598,6 +1664,8 @@ class ClaudeAccountSwitcher:
         # under a running process.
         self._ensure_no_live_session(num_a, email_a, "--swap-accounts")
         self._ensure_no_live_session(num_b, email_b, "--swap-accounts")
+        self._ensure_app_profiles_closed(num_a, email_a, "--swap-accounts")
+        self._ensure_app_profiles_closed(num_b, email_b, "--swap-accounts")
         self._ensure_no_refresh_in_flight(num_a, "--swap-accounts")
         self._ensure_no_refresh_in_flight(num_b, "--swap-accounts")
 
@@ -1621,6 +1689,8 @@ class ClaudeAccountSwitcher:
         config_b = self._read_account_config(num_b, email_b)
 
         staging: dict[str, Path] = {}
+        app_moves = [(num_a, num_b, email_a), (num_b, num_a, email_b)]
+        app_moved: list = []
         try:
             if email_a == email_b:
                 # Same email: the two slots' backup keys fully overlap, so
@@ -1636,6 +1706,7 @@ class ClaudeAccountSwitcher:
             # accounts share an email the two paths swap directly, so stage the
             # first through a temporary name.
             self._swap_session_dirs(num_a, email_a, num_b, email_b)
+            self._relocate_app_profiles(app_moves, app_moved)
 
             # Set each destination key to its owner's exact state: write
             # material that exists, actively clear what doesn't. An empty
@@ -1680,6 +1751,7 @@ class ClaudeAccountSwitcher:
             # The commit point: _write_json's rename publishes the swap.
             self._write_json(self.sequence_file, data)
         except BaseException:
+            self._restore_app_profiles(app_moves, app_moved)
             self._rollback_swap(
                 num_a, email_a, creds_a, config_a,
                 num_b, email_b, creds_b, config_b,
@@ -2059,6 +2131,7 @@ class ClaudeAccountSwitcher:
         # Relocating backups/session under a live session-mode claude would
         # pull state out from under a running process.
         self._ensure_no_live_session(num_src, email, "--move-account")
+        self._ensure_app_profiles_closed(num_src, email, "--move-account")
         self._ensure_no_refresh_in_flight(num_src, "--move-account")
 
         # Same as swap: the backup is what moves, and the profile's Keychain
@@ -2077,6 +2150,8 @@ class ClaudeAccountSwitcher:
 
         src_dir = self._session_dir(num_src, email)
         dst_dir = self._session_dir(target, email)
+        app_moves = [(num_src, target, email)]
+        app_moved: list = []
         try:
             # Move the session profile to the account's new slot key, best
             # effort: a profile that cannot be moved is pruned below with the
@@ -2090,6 +2165,7 @@ class ClaudeAccountSwitcher:
                     self._logger.warning(
                         f"Session profile move skipped during move: {e}"
                     )
+            self._relocate_app_profiles(app_moves, app_moved)
 
             # Set the target key to the account's exact state: write material
             # that exists, actively clear what doesn't — an unbacked account
@@ -2124,6 +2200,7 @@ class ClaudeAccountSwitcher:
             # Pre-commit failure: the records still point at num_src and its
             # keys are untouched — drop any strays written under the target
             # key and put the session profile back, best effort.
+            self._restore_app_profiles(app_moves, app_moved)
             try:
                 self._delete_account_credentials(target, email)
                 self._delete_config_backup(target, email)
@@ -10140,6 +10217,23 @@ class ClaudeAccountSwitcher:
         desktop_dirs = sorted(
             d.name for d in desktop_root.iterdir() if d.is_dir()
         ) if desktop_root.is_dir() else []
+        # And Chrome profiles: their cookie jar is the extension's login.
+        chrome_live = self._chrome_manager().open_profile_dirs(strict=True)
+        if chrome_live:
+            details = "; ".join(
+                f"{name} (PID {', '.join(map(str, pids))})"
+                for name, pids in chrome_live.items()
+            )
+            raise SessionError(
+                f"Chrome open on a cswap profile: {details}. Close it first "
+                "('cswap chrome --quit --all'), then retry --purge."
+            )
+        chrome_root = self.backup_dir / "chrome"
+        chrome_profiles = (
+            [d.name for d in chrome_root.iterdir() if d.is_dir()]
+            if chrome_root.is_dir()
+            else []
+        )
 
         warning("This will remove ALL claude-swap data from your system:")
         print(f"  - Backup directory: {self.backup_dir}")
@@ -10156,6 +10250,8 @@ class ClaudeAccountSwitcher:
                 "  - Claude Desktop folders (each window's sign-in and its "
                 f"list of conversations): {', '.join(desktop_dirs)}"
             )
+        if chrome_profiles:
+            print("  - All Chrome profiles (each account's claude.ai login and extension)")
         # The quarantine tree sits inside the backup dir, so rmtree below takes
         # it with everything else. Every file in it is the losing half of a
         # transcript collision that history migration deliberately refused to
@@ -10261,6 +10357,8 @@ class ClaudeAccountSwitcher:
                 removed_items.append(
                     f"Session profiles: {', '.join(d.name for d in session_dirs)}"
                 )
+            if chrome_profiles:
+                removed_items.append(f"Chrome profiles: {', '.join(chrome_profiles)}")
 
             # Remove backup directory
             if self.backup_dir.exists():
