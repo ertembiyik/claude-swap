@@ -1062,9 +1062,17 @@ class UsageStore:
         respect_plans: bool,
         repair_overslept: bool = False,
         struck_ok: Iterable[str] = (),
+        force: bool = False,
     ) -> dict[str, str]:
         """Atomically win the right to fetch: re-check eligibility and stamp
         a bounded lease in one locked pass, returning slot → fencing id.
+
+        ``force`` (``cswap refresh``): the user asked for a fetch NOW, so
+        freshness, the poll plan, any failure backoff and an
+        :meth:`adopt` hold are ignored. Only
+        the two gates that make a request pointless or unsafe remain — a
+        dead refresh token (a request can only 401) and another collector's
+        live lease (it is fetching this very slot).
 
         Deciding eligibility on a lock-free :meth:`entries` read and then
         claiming separately lets two collectors both pass the check and both
@@ -1113,6 +1121,7 @@ class UsageStore:
                         respect_plans,
                         repair_overslept,
                         struck_ok=num in struck_ok,
+                        force=force,
                     ):
                         continue
                 claim_id = uuid.uuid4().hex
@@ -1388,23 +1397,26 @@ def _row_eligible(
     repair_overslept: bool = False,
     *,
     struck_ok: bool = False,
+    force: bool = False,
 ) -> bool:
     """Fetch eligibility of a stored row, evaluated under the write lock
-    (see :meth:`UsageStore.reserve` for the two caller modes and
+    (see :meth:`UsageStore.reserve` for the caller modes and
     ``struck_ok``)."""
     if not struck_ok and int(row.get("authDeadStrikes") or 0) >= AUTH_DEAD_STRIKES:
-        return False
-    backoff_until = _num_or_none(row.get("backoffUntil"))
-    if backoff_until is not None and now < backoff_until:
-        return False
-    held_until = _num_or_none(row.get("heldUntil"))
-    if held_until is not None and now < held_until:
         return False
     if _live_claim(
         _num_or_none(row.get("claimUntil")),
         _num_or_none(row.get("lastAttemptAt")),
         now,
     ):
+        return False
+    if force:
+        return True
+    backoff_until = _num_or_none(row.get("backoffUntil"))
+    if backoff_until is not None and now < backoff_until:
+        return False
+    held_until = _num_or_none(row.get("heldUntil"))
+    if held_until is not None and now < held_until:
         return False
     fetched_at = _num_or_none(row.get("fetchedAt"))
     stale = fetched_at is None or (now - fetched_at) > SERVE_TTL_S
