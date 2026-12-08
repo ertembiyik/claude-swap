@@ -23,6 +23,10 @@ side-session notes between them.
 On macOS the account the normal app is signed in as has that app as its
 window: opening, quitting and restarting it acts on the normal app, so its
 "No folder" chats stay under No folder there.
+
+The Code tab's environments are per account too, but live in the data
+folder's ``localStorage`` under the account uuid, where no link reaches
+them; ``desktop_envs`` copies one account's onto another on request.
 """
 
 from __future__ import annotations
@@ -377,6 +381,15 @@ class DesktopManager:
                 live[d.name] = pids
         return live
 
+    def sync_envs(
+        self, identifiers: list[str], all_accounts: bool = False,
+        source: str | None = None,
+    ) -> int:
+        """Replace the given accounts' Code tab environments with those of
+        ``source`` (default: the ``desktop.envSource`` setting)."""
+        from claude_swap import desktop_envs
+
+        return desktop_envs.sync(self, identifiers, all_accounts, source)
 
     # -- shared state ------------------------------------------------------
 

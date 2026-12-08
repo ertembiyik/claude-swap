@@ -731,7 +731,7 @@ def _unclaimed_command(argv: list[str]) -> None:
 
 
 def _desktop_command(argv: list[str]) -> None:
-    """Handle `cswap desktop [NUM|EMAIL ...] [--all] [--quit|--restart|--delete]`.
+    """Handle `cswap desktop [NUM|EMAIL ...] [--all] [--quit|--restart|--delete|--sync-envs]`.
 
     With accounts, opens their Claude Desktop windows or brings them
     forward; ``--quit`` and ``--restart`` close or reopen them, ``--delete``
@@ -745,8 +745,13 @@ def _desktop_command(argv: list[str]) -> None:
             "[EXPERIMENTAL, macOS and Windows] Open a Claude Desktop window "
             "for a stored account, beside the normal app and the other "
             "accounts' windows. Each window keeps its own sign-in: you sign "
-            "in there once. With no account, lists the windows. Exits 1 if "
-            "any account could not be handled."
+            "in there once. --sync-envs replaces an account's Code tab "
+            "environments (local and SSH, with their settings, SSH "
+            "connections and, on macOS, environment variables) with a copy "
+            "of another account's, named by --from or the desktop.envSource "
+            "setting; the target's windows must be closed, and its previous "
+            "state is kept in the backup directory. With no account, lists "
+            "the windows. Exits 1 if any account could not be handled."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
@@ -759,6 +764,8 @@ Examples:
   cswap desktop --restart 2       # close and reopen it
   cswap desktop                   # list the windows
   cswap desktop 2 --delete        # delete account 2's desktop folder
+  cswap desktop --sync-envs 2 --from 1   # account 2 gets a copy of account 1's environments
+  cswap desktop --sync-envs --all        # every other account follows desktop.envSource
         """,
     )
     parser.add_argument(
@@ -783,15 +790,27 @@ Examples:
         help="Delete the account's desktop folder (that window's sign-in and "
         "its list of conversations) instead of opening the window",
     )
+    parser.add_argument(
+        "--sync-envs", action="store_true",
+        help="Replace the given accounts' Code tab environments with a copy "
+        "of the --from account's",
+    )
+    parser.add_argument(
+        "--from", dest="source", metavar="NUM|EMAIL",
+        help="With --sync-envs: the account to copy environments from "
+        "(default: the desktop.envSource setting)",
+    )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     args = parser.parse_args(argv)
     if args.all and args.accounts:
         parser.error("--all takes no accounts")
-    if sum(map(bool, (args.quit, args.restart, args.delete))) > 1:
-        parser.error("--quit, --restart and --delete are exclusive")
-    for flag in ("quit", "restart"):
+    if sum(map(bool, (args.quit, args.restart, args.delete, args.sync_envs))) > 1:
+        parser.error("--quit, --restart, --delete and --sync-envs are exclusive")
+    for flag in ("quit", "restart", "sync_envs"):
         if getattr(args, flag) and not (args.all or args.accounts):
-            parser.error(f"--{flag} needs an account or --all")
+            parser.error(f"--{flag.replace('_', '-')} needs an account or --all")
+    if args.source is not None and not args.sync_envs:
+        parser.error("--from only applies to --sync-envs")
     if args.delete and (args.all or len(args.accounts) != 1):
         parser.error("--delete needs one account")
 
@@ -811,6 +830,8 @@ Examples:
             code = manager.restart(args.accounts, args.all)
         elif args.delete:
             code = _delete_desktop_folder(switcher, args.accounts[0])
+        elif args.sync_envs:
+            code = manager.sync_envs(args.accounts, args.all, args.source)
         elif args.all or args.accounts:
             code = manager.open(args.accounts, args.all)
         else:
@@ -1992,6 +2013,7 @@ Commands:
   %(prog)s desktop --all              one Claude Desktop window per account
   %(prog)s desktop --quit <num|email> close an account's Claude Desktop window
   %(prog)s desktop --restart <num|email>  close and reopen it
+  %(prog)s desktop --sync-envs <num|email> --from <num|email>  copy an account's Code tab environments
   %(prog)s desktop                    list the Claude Desktop windows
   %(prog)s chrome <num|email ...>     open Chrome as an account, own profile + extension
   %(prog)s chrome --all               one Chrome profile per account

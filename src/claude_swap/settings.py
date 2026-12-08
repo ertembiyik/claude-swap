@@ -152,10 +152,13 @@ class DesktopSettings:
     (the Code tab's local sessions, agent-mode state, Spaces keys) into
     every account's ``cswap desktop`` window and keeps every account's
     session list in step, so each window lists the same local sessions
-    (macOS).
+    (macOS). ``env_source`` names the account (number, alias or email)
+    whose Code tab environments ``cswap desktop --sync-envs`` copies when no
+    ``--from`` is given.
     """
 
     share_sessions: bool = True
+    env_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -288,6 +291,10 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         SettingSpec(
             "desktop", "shareSessions", "share_sessions", "bool",
             help="cswap desktop windows list the same Code tab sessions as the normal app (macOS)",
+        ),
+        SettingSpec(
+            "desktop", "envSource", "env_source", "string",
+            help="Account whose environments cswap desktop --sync-envs copies (default: --from)",
         ),
         SettingSpec(
             "chrome", "appPath", "app_path", "string",
@@ -656,7 +663,16 @@ def load_desktop_settings(backup_root: Path) -> DesktopSettings:
             share_sessions, default.share_sessions,
         )
         share_sessions = default.share_sessions
-    return DesktopSettings(share_sessions=share_sessions)
+    env_source = section.get("envSource", default.env_source)
+    if isinstance(env_source, int) and not isinstance(env_source, bool):
+        env_source = str(env_source)  # a bare slot number, hand-edited
+    if env_source is not None and not isinstance(env_source, str):
+        _logger.warning(
+            "settings.json: desktop.envSource must be a string, got %r; ignoring",
+            env_source,
+        )
+        env_source = default.env_source
+    return DesktopSettings(share_sessions=share_sessions, env_source=env_source or None)
 
 
 def load_chrome_settings(backup_root: Path) -> ChromeSettings:
