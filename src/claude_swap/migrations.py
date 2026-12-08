@@ -314,12 +314,43 @@ def migrate_macos_keyring_to_security(switcher: "ClaudeAccountSwitcher") -> bool
     return True
 
 
+def adopt_aswap_desktop_folders(switcher: "ClaudeAccountSwitcher") -> bool:
+    """Keep the Claude Desktop folders an aswap install made as the accounts'
+    folders.
+
+    aswap named an account's folder ``<slot>-<email slug>``. Each one found
+    for an account that has no folder under its own name is recorded in
+    ``desktop.FOLDER_NAMES`` rather than renamed: the app keeps absolute
+    paths into its folder (worktrees, the Code tab's session records), and
+    a window aswap started is still found by that path. Skipped while there
+    is no desktop folder.
+    """
+    from claude_swap import desktop
+    from claude_swap.session import slugify_email
+
+    root = desktop.desktop_root(switcher.backup_dir)
+    if not root.is_dir():
+        return False
+    names = desktop.folder_names(root)
+    accounts = (switcher._get_sequence_data() or {}).get("accounts", {})
+    for num, record in accounts.items():
+        email = record.get("email", "")
+        name = desktop.profile_name(email, record.get("organizationUuid", "") or "")
+        legacy = f"{num}-{slugify_email(email)}"
+        if name not in names and (root / legacy).is_dir() and not (root / name).exists():
+            names[name] = legacy
+    if names:
+        atomic_write_text(root / desktop.FOLDER_NAMES, json.dumps(names, indent=2))
+    return True
+
+
 # Registry of (id, fn). Order matters if migrations ever depend on each other.
 # Retired ids stay valid in an old state file (``windows_keyring_to_files``, the
 # Credential Manager → files move that needed the keyring library) and are simply
 # carried along.
 MIGRATIONS: list[tuple[str, Callable[["ClaudeAccountSwitcher"], bool]]] = [
     ("macos_keyring_to_security", migrate_macos_keyring_to_security),
+    ("aswap_desktop_folders", adopt_aswap_desktop_folders),
 ]
 
 

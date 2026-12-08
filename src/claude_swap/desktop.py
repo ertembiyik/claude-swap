@@ -95,6 +95,10 @@ DOWNLOAD_URL = "https://claude.ai/download"
 UNSUPPORTED = "cswap desktop works on macOS and Windows only for now."
 
 LAUNCH_LOCK = ".cswap-desktop.lock"
+# Folders kept under another name than profile_name gives, in the desktop
+# root: an aswap install named them ``<slot>-<email slug>``, and the app
+# writes absolute paths into them, so they are not renamed.
+FOLDER_NAMES = ".folder-names.json"
 # Measured on 18.35363.2: on macOS the main process was in the process list
 # within half a second of the start, and the folder had its first files within
 # one. On Windows the copy held its lock file within 0.3 seconds.
@@ -191,8 +195,27 @@ def profile_name(email: str, org_uuid: str) -> str:
 
 
 def profile_dir(backup_dir: Path, email: str, org_uuid: str) -> Path:
-    """The data folder of an account's desktop window."""
-    return desktop_root(backup_dir) / profile_name(email, org_uuid)
+    """The data folder of an account's desktop window: the name
+    :data:`FOLDER_NAMES` keeps for it, else :func:`profile_name`."""
+    root = desktop_root(backup_dir)
+    name = profile_name(email, org_uuid)
+    return root / folder_names(root).get(name, name)
+
+
+def folder_names(root: Path) -> dict[str, str]:
+    """``{profile_name: folder}`` from :data:`FOLDER_NAMES`; empty when the
+    file is missing or not that shape."""
+    try:
+        names = json.loads((root / FOLDER_NAMES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(names, dict):
+        return {}
+    # A name that is not one folder in the root is never used.
+    return {
+        k: v for k, v in names.items()
+        if isinstance(v, str) and v not in ("", ".", "..") and Path(v).name == v
+    }
 
 
 def has_profile(profile: Path) -> bool:
