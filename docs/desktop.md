@@ -11,7 +11,14 @@ cswap desktop 2                 # open account 2's window, or bring it forward
 cswap desktop user@example.com  # by email, or by alias
 cswap desktop                   # list the windows: open or closed, size on disk
 cswap desktop 2 --delete        # delete account 2's desktop folder
+cswap desktop work personal     # several at once
+cswap desktop --all             # every account, one window each
+cswap desktop --quit 2          # close account 2's window (or --all)
+cswap desktop --restart 2       # close and reopen it, so it rereads the shared sessions
+cswap desktop --sync-envs 2 --from 1   # give account 2 a copy of account 1's Code tab environments
 ```
+
+On macOS the account your normal app is signed in as has that app as its window: `cswap desktop N` for it brings the normal app forward or starts it, and `--quit` and `--restart` act on it. The [menu bar](menubar.md#claude-desktop) lists the same windows.
 
 `cswap switch` and `cswap auto` do not touch the desktop app. They change the login of the command line and the IDE extensions, as before.
 
@@ -49,7 +56,9 @@ Every window uses your normal `~/.claude` and `~/.claude.json`, like the command
 
 Conversations started in the VS Code extension can be opened from a window's Code tab with `/resume`, in a Local environment. This was seen with one account.
 
-The Code tab's own list of conversations is kept per window. A conversation you start in account 1's window is not listed in account 2's window, and continuing one desktop conversation in another account's window is not supported.
+On macOS every window lists the same Code tab sessions as the normal app (setting `desktop.shareSessions`, on by default). The app keeps its local sessions, agent-mode state and Spaces keys per account inside its data folder, so each window's folder links to the normal app's copies, and the session index, which the app lists only from a real folder per account, is copied between the accounts whenever a window opens and on each menu bar refresh. A window reads that index only when it starts: `cswap desktop --restart N` (or Option-click its row in the menu bar) makes an open window pick up what the others saved. A copy made while a window is open only adds sessions; replacing and deleting wait until that window is closed. With the setting off, or on Windows, each window keeps its own list.
+
+The Code tab's environments (a named folder or SSH target with its model, effort and worktree choices) belong to the account that made them and are not shared. `cswap desktop --sync-envs N --from M` replaces account N's environments with a copy of account M's, with their SSH connections and, on macOS, their environment variables (macOS asks once before cswap reads the app's key from the Keychain); `desktop.envSource` names the default `--from`, and `--all` does every other account. The target's windows must be closed. Its previous state is kept under `history-conflicts/` in the backup directory.
 
 The terminal does list them: `claude --resume` in the project's folder shows a conversation that was started in a desktop window (seen with Claude Code 2.1.337). To pick one up under another account you can try `cswap run 2 -- --resume`. Opening one that way was not tried.
 
@@ -57,7 +66,7 @@ Read in the app's code, not tried: a copy on its own data folder turns off the l
 
 ## Where the data is
 
-Each account's window has a folder in `desktop/` under the [backup directory](../README.md#data-locations), named after the account's email. It holds that window's sign-in, its list of conversations and the Claude Code the app downloads for its Code tab, which makes it several hundred megabytes.
+Each account's window has a folder in `desktop/` under the [backup directory](../README.md#data-locations), named after the account's email. Folders an aswap install made (`<num>-<email>`) are kept under their names, since the app records paths inside them; `.folder-names.json` there maps accounts to them. A folder holds that window's sign-in, its list of conversations and the Claude Code the app downloads for its Code tab, which makes it several hundred megabytes.
 
 The folder is deleted with its account by `cswap remove`, which names it before asking, by `cswap desktop N --delete`, and with everything else by `cswap purge`. All three refuse while the window is open: quit that window first. On Windows a closed window still counts as open until you [quit the app](#on-windows). A window you open while `cswap purge` is deleting waits, and is then not started. `cswap swap` and `cswap move` leave the folder with its account.
 
