@@ -20,9 +20,7 @@
 
 ---
 
-> **This is a fork** of [realiti4/claude-swap](https://github.com/realiti4/claude-swap), kept as ordinary commits on top of its `main`. It adds:
->
-> - **Claude Desktop for several accounts at once**: `cswap desktop --all`, `--quit`, `--restart`; every window lists the same Code tab sessions (macOS); the account your normal app is signed in as uses that app; `--sync-envs` copies the Code tab environments from one account to another. See [docs/desktop.md](docs/desktop.md).
+> **This is a fork** of [realiti4/claude-swap](https://github.com/realiti4/claude-swap), kept as ordinary commits on top of its `main`. It adds Claude Desktop for several accounts at once: `cswap desktop --all`, `--quit`, `--restart`; every window lists the same Code tab sessions (macOS); the account your normal app is signed in as uses that app; `--sync-envs` copies the Code tab environments from one account to another. See [docs/desktop.md](docs/desktop.md).
 >
 > Install the fork, with the menu bar:
 >
