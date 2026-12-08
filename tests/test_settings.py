@@ -18,6 +18,7 @@ from claude_swap.settings import (
     atomic_write_json,
     AutoSwitchSettings,
     ChromeSettings,
+    DesktopSettings,
     RunSettings,
     UiSettings,
     UnrecognizedKey,
@@ -339,6 +340,9 @@ class TestSettingSpecs:
         assert by_section["usage"] == {
             f.name for f in UsageSettings.__dataclass_fields__.values()
         }
+        assert by_section["desktop"] == {
+            f.name for f in DesktopSettings.__dataclass_fields__.values()
+        }
         assert by_section["chrome"] == {
             f.name for f in ChromeSettings.__dataclass_fields__.values()
         }
@@ -350,6 +354,7 @@ class TestSettingSpecs:
             "run": RunSettings(),
             "updates": UpdateSettings(),
             "usage": UsageSettings(),
+            "desktop": DesktopSettings(),
             "chrome": ChromeSettings(),
         }
         for spec in SETTING_SPECS.values():

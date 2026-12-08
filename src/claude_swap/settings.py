@@ -2,8 +2,8 @@
 
 One versioned JSON file for user-tunable claude-swap preferences, written
 atomically with the backup dir's 0600/0700 modes. v1 carries the
-``autoswitch``, ``ui``, ``run``, ``updates``, ``usage`` and ``chrome`` sections;
-other sections can be added additively.
+``autoswitch``, ``ui``, ``run``, ``updates``, ``usage``, ``desktop`` and
+``chrome`` sections; other sections can be added additively.
 Unknown keys (future fields, other tools' experiments) survive a round trip.
 
 ``settings.local.json`` beside it is opt-in: once someone creates it, it
@@ -145,6 +145,20 @@ class UsageSettings:
 
 
 @dataclass(frozen=True)
+class DesktopSettings:
+    """Claude Desktop preferences (``desktop`` section).
+
+    ``share_sessions`` links the app state the normal app keeps per account
+    (the Code tab's local sessions, agent-mode state, Spaces keys) into
+    every account's ``cswap desktop`` window and keeps every account's
+    session list in step, so each window lists the same local sessions
+    (macOS).
+    """
+
+    share_sessions: bool = True
+
+
+@dataclass(frozen=True)
 class ChromeSettings:
     """Chrome preferences (``chrome`` section).
 
@@ -169,6 +183,7 @@ _SECTION_DEFAULT_SOURCES = {
     "run": RunSettings,
     "updates": UpdateSettings,
     "usage": UsageSettings,
+    "desktop": DesktopSettings,
     "chrome": ChromeSettings,
 }
 
@@ -269,6 +284,10 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         SettingSpec(
             "usage", "requestLog", "request_log", "bool",
             help="Log one line per usage request (slot, token tag, request id, cf-ray) to trace a 429 (opt-in)",
+        ),
+        SettingSpec(
+            "desktop", "shareSessions", "share_sessions", "bool",
+            help="cswap desktop windows list the same Code tab sessions as the normal app (macOS)",
         ),
         SettingSpec(
             "chrome", "appPath", "app_path", "string",
@@ -622,6 +641,24 @@ def load_usage_settings(backup_root: Path) -> UsageSettings:
     return UsageSettings(**values)
 
 
+def load_desktop_settings(backup_root: Path) -> DesktopSettings:
+    """Load the desktop section; missing/corrupt file or bad type → default."""
+    raw = _read_raw(settings_path(backup_root))
+    section = raw.get("desktop")
+    default = DesktopSettings()
+    if not isinstance(section, dict):
+        return default
+    share_sessions = section.get("shareSessions", default.share_sessions)
+    if not isinstance(share_sessions, bool):
+        _logger.warning(
+            "settings.json: desktop.shareSessions must be true or false, got %r; "
+            "using %r",
+            share_sessions, default.share_sessions,
+        )
+        share_sessions = default.share_sessions
+    return DesktopSettings(share_sessions=share_sessions)
+
+
 def load_chrome_settings(backup_root: Path) -> ChromeSettings:
     """Load the chrome section; missing/corrupt file or bad type → default."""
     raw = _read_raw(settings_path(backup_root))
@@ -824,6 +861,7 @@ def effective_settings(backup_root: Path) -> list[tuple[SettingSpec, object, boo
         "run": load_run_settings(backup_root),
         "updates": load_update_settings(backup_root),
         "usage": load_usage_settings(backup_root),
+        "desktop": load_desktop_settings(backup_root),
         "chrome": load_chrome_settings(backup_root),
     }
     rows = []
