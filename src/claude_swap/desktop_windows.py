@@ -19,6 +19,10 @@ copy the folder made on its own merged in first. The Code tab lists only
 while it is a real directory, so each account keeps its own and
 ``desktop_index`` copies session records, worktree registries and
 side-session notes between them.
+
+On macOS the account the normal app is signed in as has that app as its
+window: opening, quitting and restarting it acts on the normal app, so its
+"No folder" chats stay under No folder there.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import filecmp
 import json
 import os
 import shutil
+import subprocess
 import time
 import uuid
 from collections.abc import Callable
@@ -34,12 +39,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from claude_swap import desktop
+from claude_swap import desktop, spawn
 from claude_swap.app_profiles import (
     main_pids,
     quit_instance,
     running_pids,
     stock_instance_running,
+    stock_pids,
     wait_closed,
 )
 from claude_swap.exceptions import (
@@ -139,11 +145,29 @@ class DesktopManager:
         )
 
     def window_dir(self, number: str, email: str) -> Path:
-        """The data folder the account's window runs on."""
+        """The data folder the account's window runs on: the normal app's
+        for the account signed in there (macOS), else its own."""
+        uuid_ = self._account_uuid(number)
+        if self.platform == Platform.MACOS and uuid_:
+            stock = default_user_data_dir()
+            if stock_account_uuid(stock) == uuid_ and any(a.exists() for a in stock_apps()):
+                return stock
         return self.data_dir(number, email)
 
+    def _is_stock(self, data_dir: Path) -> bool:
+        return self.platform == Platform.MACOS and data_dir == default_user_data_dir()
+
     def window_pids(self, data_dir: Path) -> list[int]:
+        if self._is_stock(data_dir):
+            return [pid for app in stock_apps() for pid in stock_pids(app, self.platform)]
         return running_pids(data_dir, self.platform)
+
+    def _pids_of(self, data_dir: Path) -> Callable[[], list[int]] | None:
+        """The lookup ``quit_instance`` and ``wait_closed`` need for the
+        normal app, which carries no ``--user-data-dir``."""
+        if self._is_stock(data_dir):
+            return lambda: self.window_pids(data_dir)
+        return None
 
     def window_pid(self, data_dir: Path) -> int | None:
         """The process that owns the window on ``data_dir``, if one runs."""
@@ -221,6 +245,9 @@ class DesktopManager:
         """Open one account's window and say what happened; False when the
         app did not take the folder."""
         folder = self.window_dir(number, email)
+        if self._is_stock(folder):
+            self._open_stock(folder, label)
+            return True
         # A first start is left alone, so desktop.open_window still tells
         # whether the app took the folder; the next start shares it.
         if desktop.has_profile(folder) and not self.window_pids(folder):
@@ -255,6 +282,28 @@ class DesktopManager:
                 warning(other_account_note(self.switcher, email, last))
         return True
 
+    def _open_stock(self, stock: Path, label: str) -> None:
+        """Bring the normal app forward, or start it after the session sync
+        it reads at start."""
+        pid = self.window_pid(stock)
+        if pid is not None:
+            desktop.focus(pid)
+            print(f"The Claude Desktop window of {label} is already open (the Claude app).")
+            return
+        self.sync_session_index()
+        try:
+            proc = spawn.run(
+                ["/usr/bin/open", "-b", desktop.BUNDLE_ID],
+                capture_output=True, text=True, timeout=10, env=desktop._launch_env(),
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            raise desktop.DesktopError(f"Could not start Claude Desktop: {e}") from e
+        if proc.returncode != 0:
+            raise desktop.DesktopError(
+                f"Could not start Claude Desktop. Is it installed? ({desktop.DOWNLOAD_URL})"
+            )
+        print(f"{accent('Opened')} the Claude app, where {label} is signed in.")
+
     def quit(
         self, identifiers: list[str], all_accounts: bool = False,
         report: Callable[[str], None] = error,
@@ -273,7 +322,7 @@ class DesktopManager:
             label = f"Account-{number} ({email})"
             data_dir = self.window_dir(number, email)
             seen.add(data_dir.name)
-            if quit_instance(data_dir, platform=self.platform):
+            if quit_instance(data_dir, platform=self.platform, pids_of=self._pids_of(data_dir)):
                 print(f"  {label} {accent('closed')}")
             else:
                 print(f"  {label} {dimmed('not open')}")
@@ -304,8 +353,9 @@ class DesktopManager:
             number, email = target
             data_dir = self.window_dir(number, email)
             label = f"Account-{number} ({email})"
-            if quit_instance(data_dir, platform=self.platform):
-                if not wait_closed(data_dir, platform=self.platform):
+            pids_of = self._pids_of(data_dir)
+            if quit_instance(data_dir, platform=self.platform, pids_of=pids_of):
+                if not wait_closed(data_dir, platform=self.platform, pids_of=pids_of):
                     report(f"  {label}: its window is still closing; not reopened")
                     failed = True
                     continue

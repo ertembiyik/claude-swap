@@ -3,8 +3,9 @@ open them, quit them, restart them."""
 
 from __future__ import annotations
 
+import json
 import re
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -129,6 +130,90 @@ class TestQuitAndRestart:
         ):
             rows = manager.profiles()
         assert [(p.number, p.running) for p in rows] == [("1", True), ("2", False)]
+
+
+class TestStockWindow:
+    """The account the normal app is signed in as has that app as its
+    window, so the session sync and the window it opens agree."""
+
+    @pytest.fixture
+    def stock(self, manager, tmp_path, sample_sequence_data):
+        stock = tmp_path / "Application Support" / "Claude"
+        stock.mkdir(parents=True)
+        (stock / "config.json").write_text(json.dumps({
+            "lastKnownAccountUuid": sample_sequence_data["accounts"]["1"]["uuid"],
+        }))
+        app = tmp_path / "Claude.app"
+        app.mkdir()
+        with patch.object(desktop_windows, "default_user_data_dir", return_value=stock), \
+             patch.object(desktop_windows, "stock_apps", return_value=[app]):
+            yield stock
+
+    def test_the_stock_login_opens_the_stock_app(self, manager, stock, capsys):
+        with patch.object(desktop_windows, "stock_pids", return_value=[]), \
+             patch.object(desktop_windows, "running_pids", return_value=[]), \
+             patch.object(manager, "sync_session_index", return_value=0), \
+             patch.object(desktop_windows.spawn, "run", return_value=MagicMock(returncode=0)) as run, \
+             _opened(started=True) as opened:
+            assert manager.open(["1", "2"]) == 0
+        assert run.call_args.args[0] == ["/usr/bin/open", "-b", desktop.BUNDLE_ID]
+        assert [c.args[0] for c in opened.call_args_list] == [
+            manager.data_dir("2", "account2@example.com"),
+        ]
+        assert "the Claude app, where Account-1" in _plain(capsys.readouterr().out)
+
+    def test_an_open_stock_app_is_brought_forward(self, manager, stock):
+        with patch.object(desktop_windows, "stock_pids", return_value=[7]), \
+             patch.object(desktop_windows, "main_pids", return_value=[7]), \
+             patch.object(desktop, "focus") as focus, \
+             patch.object(desktop_windows.spawn, "run") as run:
+            assert manager.open(["1"]) == 0
+        focus.assert_called_once_with(7)
+        run.assert_not_called()
+
+    def test_the_stock_login_syncs_sessions_before_the_stock_app_starts(self, manager, stock):
+        """The app reads its session index when it starts."""
+        calls = []
+        with patch.object(desktop_windows, "stock_pids", return_value=[]), \
+             patch.object(manager, "sync_session_index", side_effect=lambda: calls.append("sync") or 0), \
+             patch.object(manager, "sync_shared_state") as shared, \
+             patch.object(
+                 desktop_windows.spawn, "run",
+                 side_effect=lambda *a, **k: calls.append("start") or MagicMock(returncode=0),
+             ):
+            assert manager.open(["1"]) == 0
+        assert calls == ["sync", "start"]
+        shared.assert_not_called()
+
+    def test_profiles_list_the_stock_app_for_its_login(self, manager, stock):
+        with patch.object(desktop_windows, "stock_pids", return_value=[7]), \
+             patch.object(desktop_windows, "running_pids", return_value=[]):
+            rows = {p.number: p for p in manager.profiles()}
+        assert rows["1"].data_dir == stock and rows["1"].running
+        assert rows["2"].data_dir == manager.data_dir("2", "account2@example.com")
+        assert not rows["2"].running
+
+    def test_quit_and_restart_act_on_the_stock_app(self, manager, stock):
+        asked = []
+
+        def quit_instance(data_dir, pids_of=None, **_):
+            asked.append((data_dir, pids_of and pids_of()))
+            return data_dir == stock
+
+        with patch.object(desktop_windows, "stock_pids", return_value=[7]), \
+             patch.object(desktop_windows, "quit_instance", side_effect=quit_instance), \
+             patch.object(desktop_windows, "wait_closed", return_value=True), \
+             patch.object(manager, "open", return_value=0) as reopen:
+            assert manager.restart([], all_accounts=True) == 0
+        assert asked[0] == (stock, [7])
+        assert asked[1] == (manager.data_dir("2", "account2@example.com"), None)
+        assert [c.args[0] for c in reopen.call_args_list] == [["1"]]
+
+    def test_off_macos_the_account_keeps_its_own_window(self, manager, stock):
+        manager.platform = Platform.WINDOWS
+        assert manager.window_dir("1", "account1@example.com") == manager.data_dir(
+            "1", "account1@example.com"
+        )
 
 
 class TestCli:
