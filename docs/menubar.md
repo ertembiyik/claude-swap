@@ -19,7 +19,7 @@ Enable *Settings → Auto-switch accounts* to run the same engine as [`cswap aut
 
 ## Menu bar icon
 
-By default the icon is two thin bars: the active account's session (5h) over its weekly (7d) limit, each filled with what is left, plus a mark at the end when any limit, a model's included, is used up. Hover for the account and numbers. *Settings → Menu bar shows → Text* brings back the account name and percentages, shaped by the other title settings.
+By default the icon is two thin bars: the active account's session (5h) over its weekly (7d) limit, each filled with what is left, plus a mark at the end when any limit, a model's included, is used up. Hover for the account and numbers. *Settings → Menu bar shows → Text* brings back the account name and percentages, shaped by the other title settings. *Desktop windows* turns the menu bar into a launcher for the accounts' Desktop windows only: a window icon, one row per account with *Open*, or *Show*, *Restart* and *Close*, then *Open all*, *Close all*, *Refresh now* and *Quit*. That mode reads no usage and runs no auto-switch; each refresh still syncs the Code tab sessions. To leave it, set `"title_style"` in `menubar_settings.json` in the data directory to `"bars"` and restart the menu bar.
 
 ## Claude Desktop
 

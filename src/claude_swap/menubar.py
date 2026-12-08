@@ -43,7 +43,7 @@ ICON = "⇄"
 REFRESH_CHOICES: tuple[int, ...] = (30, 60, 300)
 AUTO_THRESHOLD_CHOICES: tuple[int, ...] = (80, 90, 95, 98)
 TITLE_PCT_CHOICES: tuple[str, ...] = ("off", "5h", "7d", "both")
-TITLE_STYLE_CHOICES: tuple[str, ...] = ("bars", "text")
+TITLE_STYLE_CHOICES: tuple[str, ...] = ("bars", "text", "windows")
 SWITCH_HISTORY_LIMIT = 10
 # How long an identical engine error stays quiet after being surfaced. The
 # engine retries every tick, so an unconditional notification is a storm; an
@@ -983,8 +983,12 @@ def run(switcher) -> int:
             self.sync_timer = rumps.Timer(self.on_sync_tick, 1)
             self.sync_timer.start()
             self.refresh_async()  # first display fetch
-            if self.settings.auto_switch_enabled:
+            if self.settings.auto_switch_enabled and not self._windows_only:
                 self._start_engine()
+
+        @property
+        def _windows_only(self) -> bool:
+            return self.settings.title_style == "windows"
 
         # ---- display refresh plumbing ----------------------------------------
         def refresh_async(self, full=False):
@@ -1001,6 +1005,11 @@ def run(switcher) -> int:
             # store-only; an explicit Refresh now (full=True) still runs a
             # store-governed pass.
             try:
+                if self._windows_only:
+                    # No usage reads: this mode shows only Desktop windows.
+                    self._scan_desktop()
+                    self._dirty = True
+                    return
                 try:
                     snap, store_only = _take_worker_snapshot(
                         self._snapshot_source,
@@ -1012,13 +1021,7 @@ def run(switcher) -> int:
                     self.switcher._logger.debug("menubar snapshot failed", exc_info=True)
                     return
                 self._log_usage(snap)
-                try:
-                    self.desktop_profiles = self._desktop.profiles()
-                    # Windows not opened through cswap still get the sessions
-                    # other windows saved.
-                    self._desktop.sync_session_index()
-                except Exception:
-                    self.switcher._logger.debug("menubar desktop scan failed", exc_info=True)
+                self._scan_desktop()
                 self.snapshot = snap
                 self._snapshot_at = time.time()
                 self._dirty = True  # picked up by on_sync_tick on the main thread
@@ -1026,6 +1029,15 @@ def run(switcher) -> int:
                     self._snapshot_source.refresh_plans()
             finally:
                 self._refreshing = False
+
+        def _scan_desktop(self):
+            try:
+                self.desktop_profiles = self._desktop.profiles()
+                # Windows not opened through cswap still get the sessions
+                # other windows saved.
+                self._desktop.sync_session_index()
+            except Exception:
+                self.switcher._logger.debug("menubar desktop scan failed", exc_info=True)
 
         def _log_usage(self, snap):
             """Log each account's session/weekly limits when they change.
@@ -1061,7 +1073,7 @@ def run(switcher) -> int:
 
         def _health(self):
             return health_label(
-                auto_enabled=self.settings.auto_switch_enabled,
+                auto_enabled=self.settings.auto_switch_enabled and not self._windows_only,
                 engine_running=self._engine is not None,
                 usage_age=active_usage_age(self.snapshot),
                 refresh_interval=self.settings.refresh_interval,
@@ -1236,7 +1248,20 @@ def run(switcher) -> int:
                     button.setToolTip_(text)
             except AttributeError:
                 pass  # before the status item exists; rumps applies the image then
-            self.title = ("⚠" if attention else None) if bars else text
+            if self._windows_only:
+                symbol = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+                    "macwindow.on.rectangle", "Claude Desktop windows"
+                )
+                if symbol is not None:
+                    symbol.setTemplate_(True)
+                self._icon_nsimage = symbol
+                try:
+                    self._nsapp.setStatusBarIcon()
+                except AttributeError:
+                    pass  # before the status item exists; rumps applies the image then
+                self.title = ("⚠" if attention else None) if symbol else ICON
+            else:
+                self.title = ("⚠" if attention else None) if bars else text
 
         def rebuild_menu(self):
             health, attention = self._health()
@@ -1293,6 +1318,15 @@ def run(switcher) -> int:
                 _set_tooltip(health_item, self._engine_failure)
             self._health_item = health_item
 
+            if self._windows_only:
+                self.menu = [
+                    *([rumps.MenuItem(health, callback=self.on_restart_engine), None] if attention else []),
+                    *self._window_items(rumps),
+                    None,
+                    rumps.MenuItem("Refresh now", callback=self.on_refresh_now),
+                    rumps.MenuItem("Quit", callback=self.on_quit),
+                ]
+                return
             more = rumps.MenuItem("More")
             for entry in (
                 health_item,
@@ -1390,6 +1424,33 @@ def run(switcher) -> int:
                     items.append(alt)
             return items
 
+        def _window_items(self, rumps):
+            """Each account's Desktop window with Open, or Show, Restart and Close."""
+            items = []
+            for p in self.desktop_profiles:
+                row = rumps.MenuItem(p.alias or _local_part(p.email, 16))
+                row.state = 1 if p.running else 0
+                _set_tooltip(row, p.email)
+                opener = self._make_open_desktop([p.number], data_dir=p.data_dir)
+                if p.running:
+                    row.add(rumps.MenuItem("Show", callback=opener))
+                    restart = rumps.MenuItem("Restart", callback=self._make_restart_desktop(p.number))
+                    _set_tooltip(restart, RESTART_TIP)
+                    row.add(restart)
+                    row.add(rumps.MenuItem("Close", callback=self._make_close_desktop(p.number)))
+                else:
+                    row.add(rumps.MenuItem("Open", callback=opener))
+                items.append(row)
+            if not items:
+                return [rumps.MenuItem("No accounts stored", callback=None)]
+            items += [None, rumps.MenuItem("Open all", callback=self._make_open_desktop([], every=True))]
+            if any(p.running for p in self.desktop_profiles):
+                items.append(rumps.MenuItem("Close all", callback=self.on_close_desktops))
+            return items
+
+        def _make_close_desktop(self, num):
+            return self._in_background(lambda report: self._desktop.quit([num], report=report))
+
         def _desktop_more_items(self, rumps):
             open_ones = [p for p in self.desktop_profiles if p.running]
             items = [rumps.MenuItem("Open all Desktop windows", callback=self._make_open_desktop([], every=True))]
@@ -1405,10 +1466,11 @@ def run(switcher) -> int:
             return items
 
         def _make_restart_desktop(self, num):
+            return self._in_background(lambda report: self._desktop.restart([num], report=report))
+
+        def _in_background(self, action):
             def cb(_sender):
-                self._desktop_actions.submit(
-                    lambda report: self._desktop.restart([num], report=report)
-                )
+                self._desktop_actions.submit(action)
             return cb
 
         def _queue_alert(self, failures: list[str]) -> None:
@@ -1470,7 +1532,7 @@ def run(switcher) -> int:
         def _settings_menu(self, rumps):
             menu = rumps.MenuItem("Settings")
             style = rumps.MenuItem("Menu bar shows")
-            for mode, label in (("bars", "Usage bars"), ("text", "Text")):
+            for mode, label in (("bars", "Usage bars"), ("text", "Text"), ("windows", "Desktop windows")):
                 ch = rumps.MenuItem(label, callback=self._make_title_style(mode))
                 ch.state = 1 if self.settings.title_style == mode else 0
                 style.add(ch)
@@ -1677,7 +1739,13 @@ def run(switcher) -> int:
         def _make_title_style(self, mode):
             def cb(_sender):
                 self.settings.title_style = mode
+                # The Desktop windows mode reads no usage and runs no engine.
+                if self._windows_only:
+                    self._stop_engine()
+                elif self.settings.auto_switch_enabled:
+                    self._start_engine()
                 self._save_and_rebuild()
+                self.refresh_async()
             return cb
 
         def _make_title_pct(self, mode):

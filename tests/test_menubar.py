@@ -1122,9 +1122,15 @@ def test_settings_default_to_bars():
 
 def test_an_unknown_title_style_falls_back_to_bars(tmp_path):
     path = tmp_path / "menubar_settings.json"
-    path.write_text('{"title_style": "windows", "title_pct": "5h"}')
+    path.write_text('{"title_style": "sparkles", "title_pct": "5h"}')
     settings = menubar.MenuBarSettings.load(path)
     assert (settings.title_style, settings.title_pct) == ("bars", "5h")
+
+
+def test_the_desktop_windows_title_style_is_kept(tmp_path):
+    path = tmp_path / "menubar_settings.json"
+    path.write_text('{"title_style": "windows"}')
+    assert menubar.MenuBarSettings.load(path).title_style == "windows"
 
 
 def test_a_window_past_its_reset_shows_no_figure_and_no_bar():
