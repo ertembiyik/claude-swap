@@ -592,6 +592,33 @@ def test_adapt_snapshot_empty():
     assert menubar._adapt_snapshot(_FakeSnap([])) == menubar.EMPTY_SNAPSHOT
 
 
+def test_desktop_actions_run_one_at_a_time_in_the_order_asked():
+    """A restart still waiting for its window to close must finish before a
+    Close all asked after it runs, or it would reopen what that closed."""
+    import threading
+
+    alerts, done, ran = [], [], []
+    actions = menubar.DesktopActions(alerts.append, lambda: done.append(len(ran)))
+    release = threading.Event()
+
+    def restart(report):
+        release.wait(5)
+        ran.append("restart")
+        report("still closing")
+
+    def close_all(report):
+        ran.append("close all")
+        raise ClaudeSwitchError("no app")
+
+    first, second = actions.submit(restart), actions.submit(close_all)
+    assert ran == []
+    release.set()
+    first.result(5), second.result(5)
+    assert ran == ["restart", "close all"]
+    assert alerts == [["still closing"], ["no app"]]
+    assert done == [1, 2]
+
+
 def test_take_worker_snapshot_bypasses_store_only_on_explicit_refresh():
     calls = []
 
@@ -1040,3 +1067,69 @@ def test_format_title_attention_prefix():
     assert menubar.format_title(None, None, settings, attention=True) == "⚠ ⇄"
     assert menubar.format_title("loc@papaya.asia", _USAGE, settings, attention=True).startswith("⚠ ⇄ ")
     assert not menubar.format_title("loc@papaya.asia", _USAGE, settings).startswith("⚠")
+
+
+def test_account_name_shows_the_alias_when_there_is_one():
+    assert menubar.account_name("2", "a@b.c", "") == "2  a@b.c"
+    assert menubar.account_name("2", "a@b.c", "work") == "2  work  (a@b.c)"
+
+
+def test_compact_usage_keeps_the_two_windows_and_flags_a_hit_limit():
+    now = 1_000_000.0
+    usage = {
+        "five_hour": {"pct": 57.4}, "seven_day": {"pct": 15},
+        "scoped": [{"name": "Fable", "pct": 14}],
+    }
+    assert menubar.compact_usage(usage, now) == "5h 57% · 7d 15%"
+    usage["scoped"][0]["pct"] = 100
+    assert menubar.compact_usage(usage, now) == "5h 57% · 7d 15% !"
+
+
+def test_compact_usage_states_without_numbers():
+    assert menubar.compact_usage(None) == "—"
+    assert menubar.compact_usage("re-login needed — run cswap add") == "re-login needed"
+
+
+def test_compact_account_label_prefers_the_alias():
+    usage = {"five_hour": {"pct": 5}}
+    assert menubar.compact_account_label("someone@x.io", usage, now=0) == "someone   5h 5%"
+    assert menubar.compact_account_label("someone@x.io", usage, alias="work", disabled=True, now=0) == "work   5h 5% · off"
+
+
+def test_compact_account_label_ends_with_a_due_re_login():
+    usage = {"five_hour": {"pct": 5}}
+    label = menubar.compact_account_label(
+        "someone@x.io", usage, now=0, login_expires_at=86400 * 2,
+    )
+    assert label.startswith("someone   5h 5% · ")
+    assert label.endswith(menubar.oauth.format_login_expiry(86400 * 2, False, 0))
+
+
+def test_bar_levels_are_the_share_left_and_flag_a_hit_model_limit():
+    usage = {"five_hour": {"pct": 66}, "seven_day": {"pct": 18}, "scoped": [{"name": "Fable", "pct": 100}]}
+    five, seven, maxed = menubar.bar_levels(usage, now=0)
+    assert (round(five, 2), round(seven, 2), maxed) == (0.34, 0.82, True)
+
+
+def test_bar_levels_without_a_reading():
+    assert menubar.bar_levels("re-login needed") == (None, None, False)
+    assert menubar.bar_levels({"five_hour": {"pct": 130}}, now=0) == (0.0, None, True)
+
+
+def test_settings_default_to_bars():
+    assert menubar.MenuBarSettings().title_style == "bars"
+
+
+def test_an_unknown_title_style_falls_back_to_bars(tmp_path):
+    path = tmp_path / "menubar_settings.json"
+    path.write_text('{"title_style": "windows", "title_pct": "5h"}')
+    settings = menubar.MenuBarSettings.load(path)
+    assert (settings.title_style, settings.title_pct) == ("bars", "5h")
+
+
+def test_a_window_past_its_reset_shows_no_figure_and_no_bar():
+    passed = {"pct": 100, "resets_at": "2020-01-01T00:00:00+00:00"}
+    usage = {"five_hour": {"pct": 40}, "seven_day": passed}
+    now = 1_900_000_000.0
+    assert menubar.compact_usage(usage, now) == "5h 40% · 7d ?"
+    assert menubar.bar_levels(usage, now) == (0.6, None, False)
