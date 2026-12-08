@@ -556,126 +556,6 @@ def _refresh_command(argv: list[str]) -> None:
         sys.exit(code)
 
 
-def _follow_switch(switcher: ClaudeAccountSwitcher, payload: dict) -> None:
-    """Bring the new account's Chrome profile forward after an interactive
-    switch (setting ``chrome.followSwitch``). Never fails the switch."""
-    if not payload.get("switched"):
-        return
-    to = payload.get("to") or {}
-    number, email = str(to.get("number", "")), str(to.get("email", ""))
-    if not number or not email:
-        return
-    try:
-        from claude_swap.chrome import ChromeManager
-
-        ChromeManager(switcher).follow_switch(number, email)
-    except Exception as exc:  # noqa: BLE001 - the switch already happened
-        print(dimmed(f"  chrome.followSwitch: {exc}"))
-
-
-def _chrome_command(argv: list[str]) -> None:
-    """Handle `cswap chrome [num|email ...] [--all] [--quit]`.
-
-    The Claude in Chrome extension works as whoever is signed in to
-    claude.ai in the browser, and that cookie is a different credential
-    from the one cswap stores for Claude Code. Each stored account gets its
-    own permanent Chrome profile here, opened with ``--user-data-dir``, so
-    the extension in that profile stays on that account. Nothing copies a
-    login: install the extension and sign in once per account.
-    """
-    parser = argparse.ArgumentParser(
-        prog=f"{_prog_name()} chrome",
-        description=(
-            "Open Chrome as a stored account, in its own browser profile with "
-            "its own claude.ai login and its own copy of the Claude in Chrome "
-            "extension. Every account has a permanent Chrome profile, picked "
-            "by its slot in the account table; the credential cswap stores for "
-            "Claude Code is not used or copied. A new account's profile is a "
-            "copy of the stock Chrome's last-used profile minus "
-            "its claude.ai cookies (setting chrome.cloneStockProfile), so other "
-            "sites stay signed in and the extension carries over; sign in to "
-            "that account on claude.ai and click Sign in once in the Claude "
-            "side panel, and both stay put. Each profile is named after its "
-            "account and gets its own window colour. --sync copies the stock "
-            "profile in again later, keeping the account's login. "
-            "Opening an account that is already open brings its browser "
-            "forward. Several accounts can be open at once. With no account: "
-            "list each account's browser. Exits 1 if any account could not be "
-            "opened."
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  cswap chrome                  # which accounts have a browser open
-  cswap chrome 2                # open account 2 (or bring its browser forward)
-  cswap chrome work personal    # by alias or email; several at once
-  cswap chrome --all            # every account, one browser each
-  cswap chrome --quit 2         # close account 2's browser
-  cswap chrome --sync 2         # refresh account 2's profile from the stock Chrome profile
-  cswap config set chrome.appPath "/Applications/Brave Browser.app"   # another Chromium browser
-  cswap config set chrome.cloneStockProfile false   # new accounts start from an empty profile
-  cswap config set chrome.followSwitch true         # cswap switch also brings the browser forward
-        """,
-    )
-    parser.add_argument(
-        "accounts",
-        nargs="*",
-        metavar="num|email",
-        help="Accounts to open (number, alias or email)",
-    )
-    parser.add_argument(
-        "--all", action="store_true", help="Every stored account",
-    )
-    parser.add_argument(
-        "--quit", action="store_true",
-        help="Close the given accounts' browsers instead of opening them",
-    )
-    parser.add_argument(
-        "--sync", action="store_true",
-        help=(
-            "Copy the stock Chrome profile into the given accounts' profiles "
-            "again (cookies, extensions, bookmarks, logins, history), keeping "
-            "each account's claude.ai login and the extension's account. The "
-            "stock profile is the master copy: other changes the account "
-            "profile made on its own are replaced. The browser must be closed."
-        ),
-    )
-    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
-    args = parser.parse_args(argv)
-    if args.all and args.accounts:
-        parser.error("--all takes no accounts")
-    if args.quit and args.sync:
-        parser.error("--quit and --sync are exclusive")
-    for flag in ("quit", "sync"):
-        if getattr(args, flag) and not (args.all or args.accounts):
-            parser.error(f"--{flag} needs an account or --all")
-
-    try:
-        switcher = ClaudeAccountSwitcher(debug=args.debug)
-        _guard_root(switcher)
-
-        from claude_swap.chrome import ChromeManager
-
-        manager = ChromeManager(switcher)
-        if args.quit:
-            code = manager.quit(args.accounts, args.all)
-        elif args.sync:
-            code = manager.sync(args.accounts, args.all)
-        elif args.all or args.accounts:
-            code = manager.open(args.accounts, args.all)
-        else:
-            manager.show()
-            code = 0
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
-        sys.exit(1)
-    except KeyboardInterrupt:
-        print(f"\n{dimmed('Operation cancelled')}")
-        sys.exit(130)
-    if code:
-        sys.exit(code)
-
-
 def _unclaimed_command(argv: list[str]) -> None:
     """Handle `cswap unclaimed [--purge ID]` — inspect or drop a stash row.
 
@@ -1952,9 +1832,6 @@ def main() -> None:
     if argv and argv[0] == "refresh":
         _refresh_command(argv[1:])
         return
-    if argv and argv[0] == "chrome":
-        _chrome_command(argv[1:])
-        return
     if argv and argv[0] == "alias":
         _alias_command(argv[1:])
         return
@@ -2015,11 +1892,6 @@ Commands:
   %(prog)s desktop --restart <num|email>  close and reopen it
   %(prog)s desktop --sync-envs <num|email> --from <num|email>  copy an account's Code tab environments
   %(prog)s desktop                    list the Claude Desktop windows
-  %(prog)s chrome <num|email ...>     open Chrome as an account, own profile + extension
-  %(prog)s chrome --all               one Chrome profile per account
-  %(prog)s chrome --quit <num|email>  close an account's Chrome profile
-  %(prog)s chrome --sync <num|email>  recopy the stock Chrome profile, keep the login
-  %(prog)s chrome                     which accounts have a browser open
   %(prog)s map <num|email> [path]     map a directory to an account
   %(prog)s map                        list directory mappings
   %(prog)s unmap [path]               remove a directory mapping
@@ -2056,7 +1928,6 @@ Aliases: ls=list  rm=remove  update=upgrade""",
   %(prog)s login 2 --browser                 # the default browser already holds account 2
   %(prog)s add-token sk-ant-oat01-... --email me@example.com
   %(prog)s run 2 -- --resume                 # forward args after '--' to claude
-  %(prog)s chrome 2                          # Chrome + Claude in Chrome as account 2
   %(prog)s auto --once                       # single auto-switch tick (cron-friendly)
   %(prog)s config set autoswitch.threshold 80
 
@@ -2597,8 +2468,6 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             if args.foreground or worker:
                 sys.exit(_menubar_foreground(switcher, service_pid, worker=worker))
             sys.exit(_menubar_start(args))
-        if payload is not None and (args.switch or args.switch_to) and not args.json:
-            _follow_switch(switcher, payload)
     except ClaudeSwitchError as e:
         # In JSON mode keep stdout pure JSON: emit the structured error envelope
         # there (exit 1) instead of a red stderr line.

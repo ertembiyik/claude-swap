@@ -179,18 +179,6 @@ class TestRunningPids:
         assert sorted(found) == sorted(p.pid for p in (*procs[:2], procs[3]))
 
 
-class TestWindowPid:
-    def test_the_window_owner_among_the_profiles_processes(self, tmp_path):
-        ps = "  10 /x/Claude --user-data-dir=/p\n  11 /x/Helper --type=renderer --user-data-dir=/p\n"
-        with patch.object(desktop, "running_pids", return_value=[11, 10]), \
-             patch.object(desktop.subprocess, "run", return_value=MagicMock(stdout=ps)):
-            assert desktop.window_pid(tmp_path, Platform.MACOS) == 10
-
-    def test_none_when_the_profile_is_closed(self, tmp_path):
-        with patch.object(desktop, "running_pids", return_value=[]):
-            assert desktop.window_pid(tmp_path, Platform.MACOS) is None
-
-
 class TestQuit:
     def test_term_goes_to_the_browser_process_only(self, tmp_path):
         """Helpers carry ``--type=``; the one that does not owns the window."""
@@ -305,18 +293,3 @@ class TestStockInstance:
             for stock in ("/opt/claude/claude\n", "/opt/claude/claude --no-sandbox\n"):
                 run.return_value = MagicMock(stdout=_ps(others + stock))
                 assert desktop.stock_instance_running(app, Platform.LINUX)
-
-
-class TestRelocate:
-    def test_a_rename_that_fails_midway_is_undone(self, tmp_path):
-        """The second profile cannot take its new name: the first one, already
-        renamed, goes back, so a swap never leaves one account moved."""
-        a, b = tmp_path / "1-a", tmp_path / "2-b"
-        new_a, new_b = tmp_path / "2-a", tmp_path / "1-b"
-        a.mkdir()
-        b.mkdir()
-        new_b.mkdir()  # taken
-        with pytest.raises(SessionError, match="Could not move the Chrome profile"):
-            desktop.relocate_profile_dirs([(a, new_a), (b, new_b)], "Chrome")
-        assert a.is_dir() and b.is_dir() and not new_a.exists()
-        assert not list(tmp_path.glob("*.relocating"))

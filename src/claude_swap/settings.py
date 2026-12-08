@@ -2,8 +2,8 @@
 
 One versioned JSON file for user-tunable claude-swap preferences, written
 atomically with the backup dir's 0600/0700 modes. v1 carries the
-``autoswitch``, ``ui``, ``run``, ``updates``, ``usage``, ``desktop`` and
-``chrome`` sections; other sections can be added additively.
+``autoswitch``, ``ui``, ``run``, ``updates``, ``usage`` and ``desktop``
+sections; other sections can be added additively.
 Unknown keys (future fields, other tools' experiments) survive a round trip.
 
 ``settings.local.json`` beside it is opt-in: once someone creates it, it
@@ -161,25 +161,6 @@ class DesktopSettings:
     env_source: str | None = None
 
 
-@dataclass(frozen=True)
-class ChromeSettings:
-    """Chrome preferences (``chrome`` section).
-
-    ``app_path`` names the browser ``cswap chrome`` opens per account; any
-    Chromium browser that runs the Claude in Chrome extension works. Unset,
-    the stock Google Chrome install location for the platform is used.
-    ``clone_stock_profile`` copies the stock Chrome's last-used profile
-    (minus its claude.ai cookies) into an account's profile on first open,
-    so other sites stay signed in and extensions carry over.
-    ``follow_switch`` brings the account's browser forward after
-    ``cswap switch`` when the account already has a profile.
-    """
-
-    app_path: str | None = None
-    clone_stock_profile: bool = True
-    follow_switch: bool = False
-
-
 _SECTION_DEFAULT_SOURCES = {
     "autoswitch": AutoSwitchSettings,
     "ui": UiSettings,
@@ -187,7 +168,6 @@ _SECTION_DEFAULT_SOURCES = {
     "updates": UpdateSettings,
     "usage": UsageSettings,
     "desktop": DesktopSettings,
-    "chrome": ChromeSettings,
 }
 
 
@@ -295,18 +275,6 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         SettingSpec(
             "desktop", "envSource", "env_source", "string",
             help="Account whose environments cswap desktop --sync-envs copies (default: --from)",
-        ),
-        SettingSpec(
-            "chrome", "appPath", "app_path", "string",
-            help="Browser that cswap chrome opens (default: the stock Google Chrome install)",
-        ),
-        SettingSpec(
-            "chrome", "cloneStockProfile", "clone_stock_profile", "bool",
-            help="cswap chrome copies the stock Chrome profile (minus claude.ai) into a new account profile",
-        ),
-        SettingSpec(
-            "chrome", "followSwitch", "follow_switch", "bool",
-            help="cswap switch brings the new account's Chrome profile forward if it has one",
         ),
     )
 }
@@ -675,33 +643,6 @@ def load_desktop_settings(backup_root: Path) -> DesktopSettings:
     return DesktopSettings(share_sessions=share_sessions, env_source=env_source or None)
 
 
-def load_chrome_settings(backup_root: Path) -> ChromeSettings:
-    """Load the chrome section; missing/corrupt file or bad type → default."""
-    raw = _read_raw(settings_path(backup_root))
-    section = raw.get("chrome")
-    default = ChromeSettings()
-    if not isinstance(section, dict):
-        return default
-    app_path = section.get("appPath", default.app_path)
-    if app_path is not None and not isinstance(app_path, str):
-        _logger.warning(
-            "settings.json: chrome.appPath must be a string, got %r; ignoring",
-            app_path,
-        )
-        app_path = default.app_path
-    flags = {}
-    for key, field in (("cloneStockProfile", "clone_stock_profile"), ("followSwitch", "follow_switch")):
-        value = section.get(key, getattr(default, field))
-        if not isinstance(value, bool):
-            _logger.warning(
-                "settings.json: chrome.%s must be true or false, got %r; using %r",
-                key, value, getattr(default, field),
-            )
-            value = getattr(default, field)
-        flags[field] = value
-    return ChromeSettings(app_path=app_path or None, **flags)
-
-
 def save_settings(backup_root: Path, settings: AutoSwitchSettings) -> None:
     """Write the autoswitch section, preserving unknown keys and sections."""
     path = settings_write_path(backup_root)
@@ -878,7 +819,6 @@ def effective_settings(backup_root: Path) -> list[tuple[SettingSpec, object, boo
         "updates": load_update_settings(backup_root),
         "usage": load_usage_settings(backup_root),
         "desktop": load_desktop_settings(backup_root),
-        "chrome": load_chrome_settings(backup_root),
     }
     rows = []
     for spec in SETTING_SPECS.values():

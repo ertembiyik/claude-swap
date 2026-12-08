@@ -17,7 +17,6 @@ from claude_swap.settings import (
     SETTING_SPECS,
     atomic_write_json,
     AutoSwitchSettings,
-    ChromeSettings,
     DesktopSettings,
     RunSettings,
     UiSettings,
@@ -343,9 +342,6 @@ class TestSettingSpecs:
         assert by_section["desktop"] == {
             f.name for f in DesktopSettings.__dataclass_fields__.values()
         }
-        assert by_section["chrome"] == {
-            f.name for f in ChromeSettings.__dataclass_fields__.values()
-        }
 
     def test_defaults_match_dataclass(self):
         sources = {
@@ -355,7 +351,6 @@ class TestSettingSpecs:
             "updates": UpdateSettings(),
             "usage": UsageSettings(),
             "desktop": DesktopSettings(),
-            "chrome": ChromeSettings(),
         }
         for spec in SETTING_SPECS.values():
             assert spec.default == getattr(sources[spec.section], spec.field)

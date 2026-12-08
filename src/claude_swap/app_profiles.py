@@ -1,10 +1,9 @@
-"""Processes of an app opened on a profile folder of its own.
+"""Processes of Claude Desktop opened on a data folder of its own.
 
-``cswap chrome`` and ``cswap desktop`` start a Chromium app (Chrome, Claude
-Desktop) with ``--user-data-dir=<folder>``, one folder per account. A
-process whose command line carries exactly that token runs on that folder;
-the helpers here find, quit and move those folders, and find the copy of
-the app running on its own stock profile, which carries no such token.
+``cswap desktop`` starts the app with ``--user-data-dir=<folder>``, one
+folder per account. A process whose command line carries exactly that token
+runs on that folder; the helpers here find and quit them, and find the copy
+of the app running on its own stock profile, which carries no such token.
 """
 
 from __future__ import annotations
@@ -23,8 +22,6 @@ USER_DATA_FLAG = "--user-data-dir"
 # On every process Chromium starts for itself, never on the main one.
 _CHILD_TYPE_FLAG = " --type="
 QUIT_TIMEOUT_S = 5.0
-# Where a profile waits between its old slot's name and its new one.
-RELOCATING_SUFFIX = ".relocating"
 
 
 def _user_data_arg(data_dir: Path) -> str:
@@ -155,12 +152,6 @@ def main_pids(pids: list[int], platform: Platform | None = None) -> list[int]:
     return found
 
 
-def window_pid(data_dir: Path, platform: Platform | None = None) -> int | None:
-    """The process that owns the window bound to ``data_dir``, if one runs."""
-    found = main_pids(running_pids(data_dir, platform), platform)
-    return found[0] if found else None
-
-
 def quit_instance(
     data_dir: Path, timeout: float = QUIT_TIMEOUT_S, platform: Platform | None = None,
     pids_of: Callable[[], list[int]] | None = None,
@@ -286,52 +277,3 @@ def _is_main_process(command: str, app: Path) -> bool:
         return command.startswith(f"{app}/Contents/MacOS/")
     exe = str(app)
     return command == exe or command.startswith(exe + " ")
-
-
-def relocate_profile_dirs(moves: list[tuple[Path, Path]], what: str) -> None:
-    """Rename every ``(old, new)`` profile directory: all of them, or none.
-
-    A profile directory is named after its account's slot number, so
-    ``cswap swap`` and ``cswap move`` have to take it along. Left behind, it
-    would be deleted with the old slot's files, and the account would open
-    an empty profile under its new number. Two accounts that share an email
-    trade the same two paths, so every source is parked under a temporary
-    name before any of them takes its new one. A source that does not exist
-    is skipped: that account never opened a window.
-
-    Raises:
-        SessionError: a rename failed, a destination is already taken, or a
-            temporary name is left over from an interrupted move. The
-            renames already made are undone first.
-    """
-    done: list[tuple[Path, Path]] = []
-    try:
-        parked: list[tuple[Path, Path]] = []
-        for old, new in moves:
-            if not old.exists():
-                continue
-            temp = old.with_name(old.name + RELOCATING_SUFFIX)
-            if temp.exists():
-                raise FileExistsError(f"{temp} is left over from an interrupted move")
-            os.replace(old, temp)
-            done.append((old, temp))
-            parked.append((temp, new))
-        for temp, new in parked:
-            if new.exists():
-                raise FileExistsError(f"{new} already exists")
-            os.replace(temp, new)
-            done.append((temp, new))
-    except OSError as exc:
-        stranded = []
-        for before, after in reversed(done):
-            try:
-                os.replace(after, before)
-            except OSError:
-                stranded.append(str(after))
-        outcome = (
-            f"A profile is left at {', '.join(stranded)}."
-            if stranded else "Nothing was changed."
-        )
-        raise SessionError(
-            f"Could not move the {what} profile to its new slot: {exc}. {outcome}"
-        ) from exc
