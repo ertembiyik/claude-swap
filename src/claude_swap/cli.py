@@ -731,12 +731,13 @@ def _unclaimed_command(argv: list[str]) -> None:
 
 
 def _desktop_command(argv: list[str]) -> None:
-    """Handle `cswap desktop [NUM|EMAIL] [--delete]`.
+    """Handle `cswap desktop [NUM|EMAIL ...] [--all] [--quit|--restart|--delete]`.
 
-    With an account, opens that account's Claude Desktop window or brings
-    it forward; with ``--delete``, deletes the window's data folder instead.
-    With none, lists the windows. How a window is started and told apart
-    from the others is in ``desktop.py``.
+    With accounts, opens their Claude Desktop windows or brings them
+    forward; ``--quit`` and ``--restart`` close or reopen them, ``--delete``
+    deletes one window's data folder. With none, lists the windows. How a
+    window is started and told apart from the others is in ``desktop.py``;
+    the actions on several windows are in ``desktop_windows.py``.
     """
     parser = argparse.ArgumentParser(
         prog=f"{_prog_name()} desktop",
@@ -744,23 +745,37 @@ def _desktop_command(argv: list[str]) -> None:
             "[EXPERIMENTAL, macOS and Windows] Open a Claude Desktop window "
             "for a stored account, beside the normal app and the other "
             "accounts' windows. Each window keeps its own sign-in: you sign "
-            "in there once. With no account, lists the windows."
+            "in there once. With no account, lists the windows. Exits 1 if "
+            "any account could not be handled."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
   cswap desktop 2                 # open account 2's window, or bring it forward
   cswap desktop user@example.com
+  cswap desktop work personal     # several at once
+  cswap desktop --all             # every account, one window each
+  cswap desktop --quit 2          # close account 2's window
+  cswap desktop --restart 2       # close and reopen it
   cswap desktop                   # list the windows
   cswap desktop 2 --delete        # delete account 2's desktop folder
         """,
     )
     parser.add_argument(
-        "account",
-        nargs="?",
+        "accounts",
+        nargs="*",
         metavar="NUM|EMAIL",
-        help="Account whose window to open (number, email or alias). Omit "
+        help="Accounts whose windows to open (number, email or alias). Omit "
         "to list the windows.",
+    )
+    parser.add_argument("--all", action="store_true", help="Every stored account")
+    parser.add_argument(
+        "--quit", action="store_true",
+        help="Close the given accounts' windows instead of opening them",
+    )
+    parser.add_argument(
+        "--restart", action="store_true",
+        help="Close and reopen the given accounts' windows",
     )
     parser.add_argument(
         "--delete",
@@ -770,101 +785,79 @@ Examples:
     )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     args = parser.parse_args(argv)
-    if args.delete and args.account is None:
-        parser.error("--delete needs an account")
+    if args.all and args.accounts:
+        parser.error("--all takes no accounts")
+    if sum(map(bool, (args.quit, args.restart, args.delete))) > 1:
+        parser.error("--quit, --restart and --delete are exclusive")
+    for flag in ("quit", "restart"):
+        if getattr(args, flag) and not (args.all or args.accounts):
+            parser.error(f"--{flag} needs an account or --all")
+    if args.delete and (args.all or len(args.accounts) != 1):
+        parser.error("--delete needs one account")
 
     try:
         from claude_swap import desktop
+        from claude_swap.desktop_windows import DesktopManager
 
         if not desktop.supported():
             raise desktop.DesktopError(desktop.UNSUPPORTED)
         switcher = ClaudeAccountSwitcher(debug=args.debug)
         _guard_root(switcher)
+        manager = DesktopManager(switcher)
 
-        if args.account is None:
-            _print_desktop_windows(switcher)
-            return
-
-        account_num, email, org_uuid = switcher.resolve_account(args.account)
-        folder = desktop.profile_dir(switcher.backup_dir, email, org_uuid)
-        label = f"Account-{account_num} ({email})"
-
-        if args.delete:
-            if not folder.exists():
-                print(dimmed(f"{label} has no Claude Desktop folder"))
-                return
-            desktop.ensure_closed(folder)
-            size_mb = desktop.folder_size(folder) / 1_000_000
-            confirm = input(
-                f"Delete the Claude Desktop folder of {label} ({size_mb:.0f} "
-                "MB)? Its window's sign-in and its list of conversations go "
-                "with it. [y/N] "
-            )
-            if confirm.lower() != "y":
-                print(dimmed("Cancelled"))
-                return
-            try:
-                desktop.remove_profile(folder)
-            except OSError as e:
-                raise desktop.DesktopError(f"Could not delete {folder}: {e}") from e
-            print(f"{accent('Deleted')} {folder}")
-            return
-
-        result = desktop.open_window(folder)
-        if not result.started:
-            print(f"The Claude Desktop window of {label} is already open.")
-        elif result.folder_unused:
-            warning(
-                f"Claude Desktop started, but it left {folder} empty: this "
-                "version of the app did not use the folder cswap gave it, so "
-                "the window is not a separate one. `cswap desktop` does not "
-                "work with it."
-            )
-            sys.exit(1)
-        elif result.first_use:
-            print(f"{accent('Opened')} a Claude Desktop window for {label}.")
-            print(
-                f"Sign in there as {email}. cswap does not check which "
-                "account a window is signed in to."
-            )
-            print(muted(
-                "If the browser offers to open the app after the sign-in "
-                "link, cancel and choose \"Log in with code\": the code "
-                "signs in the window you typed your email in."
-            ))
+        if args.quit:
+            code = manager.quit(args.accounts, args.all)
+        elif args.restart:
+            code = manager.restart(args.accounts, args.all)
+        elif args.delete:
+            code = _delete_desktop_folder(switcher, args.accounts[0])
+        elif args.all or args.accounts:
+            code = manager.open(args.accounts, args.all)
         else:
-            print(f"{accent('Opened')} the Claude Desktop window of {label}.")
-        if result.started and not result.first_use:
-            last = switcher.desktop_last_account(account_num)
-            if last:
-                warning(_desktop_other_account_note(switcher, email, last))
+            _print_desktop_windows(switcher)
+            code = 0
     except ClaudeSwitchError as e:
         error(f"Error: {e}")
         sys.exit(1)
     except KeyboardInterrupt:
         print(f"\n{dimmed('Operation cancelled')}")
         sys.exit(130)
+    if code:
+        sys.exit(code)
 
 
-def _desktop_other_account_note(
-    switcher: ClaudeAccountSwitcher, email: str, last_account: str
-) -> str:
-    """The sentence for a window whose last sign-in was another account
-    (``last_account`` as ``desktop_last_account`` gives it)."""
-    who = (
-        "an account cswap does not manage" if last_account == "other"
-        else f"Account-{last_account} "
-        f"({switcher.account_identity(last_account)['email']})"
+def _delete_desktop_folder(switcher: ClaudeAccountSwitcher, account: str) -> int:
+    """`cswap desktop NUM --delete`: delete one account's desktop folder."""
+    from claude_swap import desktop
+
+    account_num, email, org_uuid = switcher.resolve_account(account)
+    folder = desktop.profile_dir(switcher.backup_dir, email, org_uuid)
+    label = f"Account-{account_num} ({email})"
+    if not folder.exists():
+        print(dimmed(f"{label} has no Claude Desktop folder"))
+        return 0
+    desktop.ensure_closed(folder)
+    size_mb = desktop.folder_size(folder) / 1_000_000
+    confirm = input(
+        f"Delete the Claude Desktop folder of {label} ({size_mb:.0f} "
+        "MB)? Its window's sign-in and its list of conversations go "
+        "with it. [y/N] "
     )
-    return (
-        f"Last signed in as {who}, not {email}. Sign out in that window "
-        "and sign in again to change it."
-    )
+    if confirm.lower() != "y":
+        print(dimmed("Cancelled"))
+        return 0
+    try:
+        desktop.remove_profile(folder)
+    except OSError as e:
+        raise desktop.DesktopError(f"Could not delete {folder}: {e}") from e
+    print(f"{accent('Deleted')} {folder}")
+    return 0
 
 
 def _print_desktop_windows(switcher: ClaudeAccountSwitcher) -> None:
     """Print the list `cswap desktop` shows with no account."""
     from claude_swap import desktop
+    from claude_swap.desktop_windows import other_account_note
 
     rows, strays = switcher.desktop_windows()
     if not rows:
@@ -883,9 +876,7 @@ def _print_desktop_windows(switcher: ClaudeAccountSwitcher) -> None:
             state = f"{state:<8}{row['size'] / 1_000_000:>6.0f} MB"
         print(f"  {row['number']}: {row['email']:<{width}}  {state}")
         if row["last_account"]:
-            note = _desktop_other_account_note(
-                switcher, row["email"], row["last_account"]
-            )
+            note = other_account_note(switcher, row["email"], row["last_account"])
             print(f"     {muted(note)}")
     if any(r["open"] is None for r in rows if r["used"]):
         warning(f"{desktop.cannot_tell()}, so open windows are not marked.")
@@ -1997,7 +1988,10 @@ Commands:
   %(prog)s run <num|email> [-- ...]   run as an account, this terminal only
   %(prog)s run                        run the current dir's mapped account
   %(prog)s rc <num|email> [name]      Remote Control as an account
-  %(prog)s desktop <num|email>        Claude Desktop window for an account (macOS, Windows)
+  %(prog)s desktop <num|email ...>    Claude Desktop window for an account (macOS, Windows)
+  %(prog)s desktop --all              one Claude Desktop window per account
+  %(prog)s desktop --quit <num|email> close an account's Claude Desktop window
+  %(prog)s desktop --restart <num|email>  close and reopen it
   %(prog)s desktop                    list the Claude Desktop windows
   %(prog)s chrome <num|email ...>     open Chrome as an account, own profile + extension
   %(prog)s chrome --all               one Chrome profile per account
