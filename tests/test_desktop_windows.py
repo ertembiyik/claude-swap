@@ -55,13 +55,12 @@ class TestOpen:
         assert opened.call_count == 1
         assert "nobody@example.com" in _plain(capsys.readouterr().err)
 
-    def test_a_failure_names_its_account_among_several(self, manager):
-        failures = []
+    def test_a_failure_names_its_account_among_several(self, manager, capsys):
         with patch.object(
             desktop, "open_window", side_effect=desktop.DesktopError("no app")
         ):
-            assert manager.open(["1", "2"], report=failures.append) == 1
-        assert failures == [
+            assert manager.open(["1", "2"]) == 1
+        assert _plain(capsys.readouterr().err).splitlines() == [
             "Error: Account-1 (account1@example.com): no app",
             "Error: Account-2 (account2@example.com): no app",
         ]
@@ -88,15 +87,14 @@ class TestQuitAndRestart:
             assert manager.restart(["1"]) == 0
         assert calls == ["quit", "open"]
 
-    def test_restart_does_not_reopen_a_window_that_is_still_closing(self, manager):
+    def test_restart_does_not_reopen_a_window_that_is_still_closing(self, manager, capsys):
         """``open`` would take the dying window for the open one."""
-        failures = []
         with patch.object(desktop_windows, "quit_instance", return_value=True), \
              patch.object(desktop_windows, "wait_closed", return_value=False), \
              patch.object(manager, "open") as reopen:
-            assert manager.restart(["1"], report=failures.append) == 1
+            assert manager.restart(["1"]) == 1
         reopen.assert_not_called()
-        assert failures == [
+        assert _plain(capsys.readouterr().err).splitlines() == [
             "  Account-1 (account1@example.com): its window is still closing; not reopened"
         ]
 

@@ -15,7 +15,6 @@ unit-tested in CI; ``rumps`` is imported lazily inside the app glue.
 
 from __future__ import annotations
 
-import collections
 import json
 import logging
 import os
@@ -26,8 +25,6 @@ import shlex
 import sys
 import threading
 import time
-from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -43,7 +40,6 @@ ICON = "⇄"
 REFRESH_CHOICES: tuple[int, ...] = (30, 60, 300)
 AUTO_THRESHOLD_CHOICES: tuple[int, ...] = (80, 90, 95, 98)
 TITLE_PCT_CHOICES: tuple[str, ...] = ("off", "5h", "7d", "both")
-TITLE_STYLE_CHOICES: tuple[str, ...] = ("bars", "text", "windows")
 SWITCH_HISTORY_LIMIT = 10
 # How long an identical engine error stays quiet after being surfaced. The
 # engine retries every tick, so an unconditional notification is a storm; an
@@ -107,7 +103,6 @@ class MenuBarSettings:
     so the CLI and the menu bar share one source of truth.
     """
 
-    title_style: str = "bars"  # one of TITLE_STYLE_CHOICES
     show_account_name: bool = True
     title_pct: str = "both"  # one of TITLE_PCT_CHOICES
     title_scoped: bool = False  # append per-model weekly limits (e.g. Fable) to the title
@@ -133,8 +128,6 @@ class MenuBarSettings:
         for f in fields(cls):
             if f.name in raw and isinstance(raw[f.name], type(getattr(defaults, f.name))):
                 kwargs[f.name] = raw[f.name]
-        if kwargs.get("title_style") not in (None, *TITLE_STYLE_CHOICES):
-            del kwargs["title_style"]
         return cls(**kwargs)
 
     def save(self, path: Path) -> None:
@@ -438,59 +431,6 @@ def format_account_label(
     return f"{row} · {note}" if note else row
 
 
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
-RESTART_TIP = (
-    "Quit and reopen the window. Claude Desktop reads its sessions only at "
-    "start, so this is what files other windows' No folder chats under No folder."
-)
-
-
-def compact_usage(usage: dict | str | None, now: float | None = None) -> str:
-    """``5h 57% · 7d 15%`` with a trailing ``!`` when any limit is hit;
-    the full breakdown lives in the row's tooltip."""
-    if isinstance(usage, str):
-        return menu_note(usage)
-    if not isinstance(usage, dict):
-        return "—"
-    now = time.time() if now is None else now
-    parts = [
-        f"{label} {figure}"
-        for label, key in (("5h", "five_hour"), ("7d", "seven_day"))
-        if (figure := _title_figure(usage.get(key), now)) is not None
-    ]
-    text = " · ".join(parts) or "usage unavailable"
-    return f"{text} !" if _limit_hit(usage, now) else text
-
-
-def _limit_hit(usage: dict, now: float) -> bool:
-    """A refused probe, or any current window at 100%, a model's included."""
-    windows = (usage.get("five_hour"), usage.get("seven_day"), *(usage.get("scoped") or []))
-    return isinstance(usage.get("rejected"), dict) or any(
-        isinstance(w, dict) and isinstance(w.get("pct"), (int, float)) and w["pct"] >= 100
-        and not oauth.window_reset_passed(w, now)
-        for w in windows
-    )
-
-
-def compact_account_label(
-    email: str, usage: dict | str | None, alias: str | None = None,
-    disabled: bool = False, now: float | None = None,
-    login_expires_at: float | None = None, quarantined: bool = False,
-) -> str:
-    """One account as the top of the menu shows it: name, its two windows,
-    and the same re-login note the full label ends with."""
-    name = alias or _local_part(email, 16)
-    off = " · off" if disabled else ""
-    row = f"{name}   {compact_usage(usage, now)}{off}"
-    note = oauth.format_login_expiry(login_expires_at, quarantined, now)
-    return f"{row} · {note}" if note else row
-
-
-def account_name(num: str, email: str, alias: str) -> str:
-    """One account as a submenu row names it: slot, alias, email."""
-    return f"{num}  {alias}  ({email})" if alias else f"{num}  {email}"
-
-
 def _local_part(email: str, limit: int = 12) -> str:
     """Email text before '@', truncated with a trailing '*' marker."""
     local = email.split("@", 1)[0]
@@ -564,59 +504,6 @@ def format_title(
     if not segments:
         return icon
     return f"{icon} " + " · ".join(segments)
-
-
-def bar_levels(
-    usage: dict | str | None, now: float | None = None
-) -> tuple[float | None, float | None, bool]:
-    """``(5h left, 7d left, maxed)`` for the menu bar icon's two bars.
-
-    Each level is the share of the window still left, 0 to 1, or None when
-    there is no current reading. ``maxed`` is any limit at 100%, a model's included,
-    or a refused probe.
-    """
-    if not isinstance(usage, dict):
-        return None, None, False
-    now = time.time() if now is None else now
-
-    def left(window):
-        if oauth.window_reset_passed(window, now):
-            return None
-        if isinstance(window, dict) and isinstance(window.get("pct"), (int, float)):
-            return min(1.0, max(0.0, 1 - window["pct"] / 100))
-        return None
-
-    return left(usage.get("five_hour")), left(usage.get("seven_day")), _limit_hit(usage, now)
-
-
-def bars_image(AppKit, five: float | None, seven: float | None, maxed: bool):
-    """The menu bar icon: two thin bars, session over weekly, filled with
-    what is left, and a mark at the end when a limit is hit. A template
-    image, so macOS tints it for a light or dark menu bar."""
-    width, height, bar, gap = 20.0, 14.0, 4.0, 3.0
-    length = width - 4  # room for the limit mark
-    image = AppKit.NSImage.alloc().initWithSize_((width, height))
-    image.lockFocus()
-    top = (height + gap) / 2
-
-    def pill(x, y, w, alpha):
-        AppKit.NSColor.colorWithWhite_alpha_(0, alpha).setFill()
-        AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
-            ((x, y), (w, bar)), bar / 2, bar / 2
-        ).fill()
-
-    for level, y in ((five, top), (seven, top - gap - bar)):
-        pill(0, y, length, 0.3)
-        if level:
-            pill(0, y, max(bar, length * level), 1)
-    if maxed:
-        AppKit.NSColor.blackColor().setFill()
-        AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
-            ((width - 2, top - gap - bar), (2, gap + 2 * bar)), 1, 1
-        ).fill()
-    image.unlockFocus()
-    image.setTemplate_(True)
-    return image
 
 
 def format_usage_log(email: str, usage: dict | str | None) -> str | None:
@@ -767,35 +654,6 @@ def _adapt_snapshot(snap) -> dict:
     }
 
 
-class DesktopActions:
-    """Runs Claude Desktop window actions one at a time, in the order they
-    were asked for, off the thread that asked.
-
-    Closing a window waits for it to exit, which would hold up the menu;
-    and a restart still waiting beside a Close all would open again what
-    that just closed. An action is called with a ``report`` for each
-    failure and may raise; what it reported goes to ``alert`` and ``done``
-    runs after it either way.
-    """
-
-    def __init__(self, alert: Callable[[list[str]], None], done: Callable[[], None]):
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cswap-desktop")
-        self._alert = alert
-        self._done = done
-
-    def submit(self, action: Callable[[Callable[[str], None]], object]) -> Future:
-        def work():
-            failures: list[str] = []
-            try:
-                action(failures.append)
-            except Exception as exc:
-                failures.append(str(exc))
-            finally:
-                self._alert(failures)
-                self._done()
-        return self._pool.submit(work)
-
-
 def _take_worker_snapshot(
     snapshot_source, *, full: bool, has_engine: bool
 ) -> tuple[dict, bool]:
@@ -934,7 +792,6 @@ def run(switcher) -> int:
     )
 
     from claude_swap.autoswitch import AutoSwitchEngine
-    from claude_swap.desktop_windows import DesktopManager
     from claude_swap.settings import load_settings, set_setting
     from claude_swap.snapshot_source import SnapshotSource
 
@@ -952,10 +809,6 @@ def run(switcher) -> int:
             # of a full pass per tick — which kept every token at its per-account
             # rate-limit edge. Reused across refreshes to hold its pacing state.
             self._snapshot_source = SnapshotSource(switcher)
-            self._desktop = DesktopManager(switcher)
-            self.desktop_profiles: list = []
-            self._alerts: collections.deque[str] = collections.deque()  # queued off the main thread, shown on it
-            self._desktop_actions = DesktopActions(self._queue_alert, self.refresh_async)
             self.snapshot = dict(EMPTY_SNAPSHOT)
             self._dirty = False
             self._snapshot_at = 0.0
@@ -983,12 +836,8 @@ def run(switcher) -> int:
             self.sync_timer = rumps.Timer(self.on_sync_tick, 1)
             self.sync_timer.start()
             self.refresh_async()  # first display fetch
-            if self.settings.auto_switch_enabled and not self._windows_only:
+            if self.settings.auto_switch_enabled:
                 self._start_engine()
-
-        @property
-        def _windows_only(self) -> bool:
-            return self.settings.title_style == "windows"
 
         # ---- display refresh plumbing ----------------------------------------
         def refresh_async(self, full=False):
@@ -1005,11 +854,6 @@ def run(switcher) -> int:
             # store-only; an explicit Refresh now (full=True) still runs a
             # store-governed pass.
             try:
-                if self._windows_only:
-                    # No usage reads: this mode shows only Desktop windows.
-                    self._scan_desktop()
-                    self._dirty = True
-                    return
                 try:
                     snap, store_only = _take_worker_snapshot(
                         self._snapshot_source,
@@ -1021,7 +865,6 @@ def run(switcher) -> int:
                     self.switcher._logger.debug("menubar snapshot failed", exc_info=True)
                     return
                 self._log_usage(snap)
-                self._scan_desktop()
                 self.snapshot = snap
                 self._snapshot_at = time.time()
                 self._dirty = True  # picked up by on_sync_tick on the main thread
@@ -1029,15 +872,6 @@ def run(switcher) -> int:
                     self._snapshot_source.refresh_plans()
             finally:
                 self._refreshing = False
-
-        def _scan_desktop(self):
-            try:
-                self.desktop_profiles = self._desktop.profiles()
-                # Windows not opened through cswap still get the sessions
-                # other windows saved.
-                self._desktop.sync_session_index()
-            except Exception:
-                self.switcher._logger.debug("menubar desktop scan failed", exc_info=True)
 
         def _log_usage(self, snap):
             """Log each account's session/weekly limits when they change.
@@ -1062,8 +896,6 @@ def run(switcher) -> int:
             self.refresh_async()
 
         def on_sync_tick(self, _timer):
-            while self._alerts:
-                rumps.alert(title="Claude Desktop", message=self._alerts.popleft())
             if self._dirty:
                 self._dirty = False
                 self.rebuild_menu()
@@ -1073,7 +905,7 @@ def run(switcher) -> int:
 
         def _health(self):
             return health_label(
-                auto_enabled=self.settings.auto_switch_enabled and not self._windows_only,
+                auto_enabled=self.settings.auto_switch_enabled,
                 engine_running=self._engine is not None,
                 usage_age=active_usage_age(self.snapshot),
                 refresh_interval=self.settings.refresh_interval,
@@ -1229,44 +1061,16 @@ def run(switcher) -> int:
                 return 0
 
         # ---- menu construction -----------------------------------------------
-        def _apply_title(self, attention):
-            text = format_title(
+        def rebuild_menu(self):
+            health, attention = self._health()
+            self._health_attention = attention
+            self.title = format_title(
                 self.snapshot["active_email"],
                 self.snapshot["active_usage"],
                 self.settings,
                 alias=self.snapshot.get("active_alias"),
                 attention=attention,
             )
-            five, seven, maxed = bar_levels(self.snapshot["active_usage"])
-            # No reading at all shows the plain icon, not two empty bars.
-            bars = self.settings.title_style == "bars" and (five, seven) != (None, None)
-            self._icon_nsimage = bars_image(AppKit, five, seven, maxed) if bars else None
-            try:
-                self._nsapp.setStatusBarIcon()
-                button = self._nsapp.nsstatusitem.button()
-                if button is not None:
-                    button.setToolTip_(text)
-            except AttributeError:
-                pass  # before the status item exists; rumps applies the image then
-            if self._windows_only:
-                symbol = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
-                    "macwindow.on.rectangle", "Claude Desktop windows"
-                )
-                if symbol is not None:
-                    symbol.setTemplate_(True)
-                self._icon_nsimage = symbol
-                try:
-                    self._nsapp.setStatusBarIcon()
-                except AttributeError:
-                    pass  # before the status item exists; rumps applies the image then
-                self.title = ("⚠" if attention else None) if symbol else ICON
-            else:
-                self.title = ("⚠" if attention else None) if bars else text
-
-        def rebuild_menu(self):
-            health, attention = self._health()
-            self._health_attention = attention
-            self._apply_title(attention)
             # Stop a rumps memory leak: rumps registers each menu item's callback
             # in the process-global NSApp._ns_to_py_and_callback, but Menu.clear()
             # never removes them, so rebuilding the whole menu on every refresh
@@ -1293,20 +1097,16 @@ def run(switcher) -> int:
                 login_expires_at, quarantined,
             ) in self.snapshot["accounts"]:
                 item = rumps.MenuItem(
-                    compact_account_label(
-                        email, display, alias=alias, disabled=disabled,
+                    format_account_label(
+                        num, email, display, alias=alias, disabled=disabled, fetched_at=fetched_at,
                         login_expires_at=login_expires_at, quarantined=quarantined,
                     ),
                     callback=self._make_switch_to(num),
                 )
                 item.state = 1 if is_active else 0
-                detail = format_account_label(
-                    num, email, display, alias=alias, disabled=disabled, fetched_at=fetched_at,
-                    login_expires_at=login_expires_at, quarantined=quarantined,
-                )
-                if isinstance(display, str):
-                    detail += f"\n{display}"
-                _set_tooltip(item, detail)
+                if isinstance(display, str) and display != menu_note(display):
+                    # The row shows the state; the remedy is a hover away.
+                    _set_tooltip(item, display)
                 account_items.append(item)
             if not account_items:
                 account_items.append(rumps.MenuItem("No managed accounts", callback=None))
@@ -1318,24 +1118,14 @@ def run(switcher) -> int:
                 _set_tooltip(health_item, self._engine_failure)
             self._health_item = health_item
 
-            if self._windows_only:
-                self.menu = [
-                    *([rumps.MenuItem(health, callback=self.on_restart_engine), None] if attention else []),
-                    *self._window_items(rumps),
-                    None,
-                    rumps.MenuItem("Refresh now", callback=self.on_refresh_now),
-                    rumps.MenuItem("Quit", callback=self.on_quit),
-                ]
-                return
-            more = rumps.MenuItem("More")
-            for entry in (
+            self.menu = [
                 health_item,
+                None,
+                *account_items,
                 None,
                 rumps.MenuItem("Rotate to next", callback=self._switch(None)),
                 rumps.MenuItem("Switch to best", callback=self._switch("best")),
                 rumps.MenuItem("Next available", callback=self._switch("next-available")),
-                None,
-                *self._desktop_more_items(rumps),
                 None,
                 self._add_menu(rumps),
                 self._disable_menu(rumps),
@@ -1345,17 +1135,6 @@ def run(switcher) -> int:
                 None,
                 self._settings_menu(rumps),
                 rumps.MenuItem("Refresh now", callback=self.on_refresh_now),
-            ):
-                more.add(entry)
-            self.menu = [
-                # A stopped engine is the one state that needs a click; it
-                # leaves More for the top while it lasts.
-                *([rumps.MenuItem(health, callback=self.on_restart_engine), None] if attention else []),
-                *account_items,
-                None,
-                *self._desktop_items(rumps),
-                None,
-                more,
                 rumps.MenuItem("Quit", callback=self.on_quit),
             ]
 
@@ -1378,9 +1157,8 @@ def run(switcher) -> int:
                 num, email, _is_active, _display, _last_good, alias, _disabled, _fetched_at,
                 _login_expires_at, _quarantined,
             ) in accounts:
-                menu.add(rumps.MenuItem(
-                    account_name(num, email, alias), callback=self._make_remove(num)
-                ))
+                label = f"{num}  {alias}  ({email})" if alias else f"{num}  {email}"
+                menu.add(rumps.MenuItem(label, callback=self._make_remove(num)))
             return menu
 
         def _disable_menu(self, rumps):
@@ -1402,117 +1180,6 @@ def run(switcher) -> int:
                 menu.add(item)
             return menu
 
-        def _desktop_items(self, rumps):
-            """Claude Desktop windows: a click opens one or brings it forward;
-            holding Option turns an open one's row into Restart."""
-            header = rumps.MenuItem("Claude Desktop", callback=None)
-            items = [header]
-            for p in self.desktop_profiles:
-                name = p.alias or _local_part(p.email, 16)
-                item = rumps.MenuItem(
-                    name, callback=self._make_open_desktop([p.number], data_dir=p.data_dir)
-                )
-                item.state = 1 if p.running else 0
-                _set_tooltip(item, "Bring its window forward" if p.running else "Open its window")
-                items.append(item)
-                if p.running:
-                    alt = rumps.MenuItem(f"Restart {name}", callback=self._make_restart_desktop(p.number))
-                    _set_tooltip(alt, RESTART_TIP)
-                    ns_alt = alt._menuitem
-                    ns_alt.setAlternate_(True)
-                    ns_alt.setKeyEquivalentModifierMask_(AppKit.NSEventModifierFlagOption)
-                    items.append(alt)
-            return items
-
-        def _window_items(self, rumps):
-            """Each account's Desktop window with Open, or Show, Restart and Close."""
-            items = []
-            for p in self.desktop_profiles:
-                row = rumps.MenuItem(p.alias or _local_part(p.email, 16))
-                row.state = 1 if p.running else 0
-                _set_tooltip(row, p.email)
-                opener = self._make_open_desktop([p.number], data_dir=p.data_dir)
-                if p.running:
-                    row.add(rumps.MenuItem("Show", callback=opener))
-                    restart = rumps.MenuItem("Restart", callback=self._make_restart_desktop(p.number))
-                    _set_tooltip(restart, RESTART_TIP)
-                    row.add(restart)
-                    row.add(rumps.MenuItem("Close", callback=self._make_close_desktop(p.number)))
-                else:
-                    row.add(rumps.MenuItem("Open", callback=opener))
-                items.append(row)
-            if not items:
-                return [rumps.MenuItem("No accounts stored", callback=None)]
-            items += [None, rumps.MenuItem("Open all", callback=self._make_open_desktop([], every=True))]
-            if any(p.running for p in self.desktop_profiles):
-                items.append(rumps.MenuItem("Close all", callback=self.on_close_desktops))
-            return items
-
-        def _make_close_desktop(self, num):
-            return self._in_background(lambda report: self._desktop.quit([num], report=report))
-
-        def _desktop_more_items(self, rumps):
-            open_ones = [p for p in self.desktop_profiles if p.running]
-            items = [rumps.MenuItem("Open all Desktop windows", callback=self._make_open_desktop([], every=True))]
-            if open_ones:
-                restart = rumps.MenuItem("Restart Desktop window")
-                for p in open_ones:
-                    restart.add(rumps.MenuItem(
-                        account_name(p.number, p.email, p.alias),
-                        callback=self._make_restart_desktop(p.number),
-                    ))
-                _set_tooltip(restart, RESTART_TIP)
-                items += [restart, rumps.MenuItem("Close all Desktop windows", callback=self.on_close_desktops)]
-            return items
-
-        def _make_restart_desktop(self, num):
-            return self._in_background(lambda report: self._desktop.restart([num], report=report))
-
-        def _in_background(self, action):
-            def cb(_sender):
-                self._desktop_actions.submit(action)
-            return cb
-
-        def _queue_alert(self, failures: list[str]) -> None:
-            message = "\n".join(_ANSI.sub("", f).strip() for f in failures).strip()
-            if message:
-                self._alerts.append(message)
-
-        def _bring_forward(self, data_dir) -> bool:
-            """Activate the instance bound to ``data_dir``; ``open -a`` would
-            pick any of the running ones."""
-            pid = self._desktop.window_pid(data_dir)
-            target = pid and AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-            if not target:
-                return False
-            ns_app = AppKit.NSApplication.sharedApplication()
-            if hasattr(ns_app, "yieldActivationToApplication_"):
-                # macOS 14+ only lets an app take focus that the active app yields to.
-                ns_app.yieldActivationToApplication_(target)
-            return bool(target.activateWithOptions_(AppKit.NSApplicationActivateAllWindows))
-
-        def _make_open_desktop(self, nums, every=False, data_dir=None):
-            def cb(_sender):
-                if data_dir is not None and self._bring_forward(data_dir):
-                    return
-                # open() reports per-account failures and keeps going.
-                self._desktop_actions.submit(
-                    lambda report: self._desktop.open(nums, every, report=report)
-                )
-            return cb
-
-        def on_close_desktops(self, _sender):
-            if rumps.alert(
-                title="Close Claude Desktop",
-                message="Close every account's Claude Desktop window?",
-                ok="Close all",
-                cancel="Cancel",
-            ) != 1:
-                return
-            self._desktop_actions.submit(
-                lambda report: self._desktop.quit([], all_accounts=True, report=report)
-            )
-
         def _history_menu(self, rumps):
             menu = rumps.MenuItem("Switch history")
             try:
@@ -1531,12 +1198,6 @@ def run(switcher) -> int:
 
         def _settings_menu(self, rumps):
             menu = rumps.MenuItem("Settings")
-            style = rumps.MenuItem("Menu bar shows")
-            for mode, label in (("bars", "Usage bars"), ("text", "Text"), ("windows", "Desktop windows")):
-                ch = rumps.MenuItem(label, callback=self._make_title_style(mode))
-                ch.state = 1 if self.settings.title_style == mode else 0
-                style.add(ch)
-            menu.add(style)
             name_item = rumps.MenuItem("Show account name in menu bar", callback=self.on_toggle_name)
             name_item.state = 1 if self.settings.show_account_name else 0
             menu.add(name_item)
@@ -1735,18 +1396,6 @@ def run(switcher) -> int:
         def on_toggle_scoped(self, _sender):
             self.settings.title_scoped = not self.settings.title_scoped
             self._save_and_rebuild()
-
-        def _make_title_style(self, mode):
-            def cb(_sender):
-                self.settings.title_style = mode
-                # The Desktop windows mode reads no usage and runs no engine.
-                if self._windows_only:
-                    self._stop_engine()
-                elif self.settings.auto_switch_enabled:
-                    self._start_engine()
-                self._save_and_rebuild()
-                self.refresh_async()
-            return cb
 
         def _make_title_pct(self, mode):
             def cb(_sender):

@@ -405,7 +405,7 @@ def sync(dirs: list[IndexDir], scratch_roots: list[Path], state_file: Path) -> i
 
 
 # Record path -> (fingerprint, what ``leases`` read from that version).
-# Records run to megabytes and a menu bar refresh asks every time.
+# Records run to megabytes and every sync asks again.
 _LEASES: dict[str, tuple[str, tuple[str, str] | None]] = {}
 
 

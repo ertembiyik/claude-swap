@@ -2,8 +2,7 @@
 
 ``desktop.py`` opens one account's window on a data folder of its own. This
 module works on several of them for ``cswap desktop`` with more than one
-account or ``--all``, ``--quit`` and ``--restart``, and for the menu bar,
-which runs the same actions. Opening still goes through
+account or ``--all``, ``--quit`` and ``--restart``. Opening still goes through
 :func:`desktop.open_window`; a window is closed by its processes, found by
 the ``--user-data-dir`` token on their command lines (``app_profiles``).
 
@@ -119,7 +118,7 @@ def stock_account_uuid(stock_dir: Path, *, strict: bool = False) -> str | None:
 
 @dataclass(frozen=True)
 class DesktopProfile:
-    """One account's Claude Desktop window as the menu bar lists it."""
+    """One account's Claude Desktop window."""
 
     number: str
     email: str
@@ -197,7 +196,6 @@ class DesktopManager:
 
     def _targets(
         self, identifiers: list[str], all_accounts: bool,
-        report: Callable[[str], None] = error,
     ) -> list[tuple[str, str] | None]:
         """(number, email) per requested account; unknown ones are reported
         and give None, so the rest still run."""
@@ -208,7 +206,7 @@ class DesktopManager:
             try:
                 number, email, _ = self.switcher.resolve_account(ident)
             except AccountNotFoundError as exc:
-                report(f"Error: {exc}")
+                error(f"Error: {exc}")
                 targets.append(None)
                 continue
             targets.append((number, email))
@@ -221,14 +219,12 @@ class DesktopManager:
 
     def open(
         self, identifiers: list[str], all_accounts: bool = False,
-        report: Callable[[str], None] = error,
     ) -> int:
         """Open the windows of the given accounts, or bring them forward.
-        Returns 1 when any of them could not be opened; each failure goes
-        to ``report``."""
+        Returns 1 when any of them could not be opened."""
         if not desktop.supported():
             raise desktop.DesktopError(desktop.UNSUPPORTED)
-        targets = self._targets(identifiers, all_accounts, report)
+        targets = self._targets(identifiers, all_accounts)
         if not targets:
             print(dimmed("No accounts are managed yet."))
             return 0
@@ -241,7 +237,7 @@ class DesktopManager:
             try:
                 failed = not self._open_one(number, email, label) or failed
             except ClaudeSwitchError as exc:
-                report(f"Error: {exc}" if len(targets) == 1 else f"Error: {label}: {exc}")
+                error(f"Error: {exc}" if len(targets) == 1 else f"Error: {label}: {exc}")
                 failed = True
         return 1 if failed else 0
 
@@ -310,13 +306,12 @@ class DesktopManager:
 
     def quit(
         self, identifiers: list[str], all_accounts: bool = False,
-        report: Callable[[str], None] = error,
     ) -> int:
         """Close the given accounts' windows. Returns 1 for an unknown
         account. ``--all`` also closes a window on a folder that is no
         account's, so ``cswap purge``, which refuses while one runs, can go
         ahead."""
-        targets = self._targets(identifiers, all_accounts, report)
+        targets = self._targets(identifiers, all_accounts)
         failed = any(t is None for t in targets)
         seen: set[str] = set()
         for target in targets:
@@ -339,7 +334,6 @@ class DesktopManager:
 
     def restart(
         self, identifiers: list[str], all_accounts: bool = False,
-        report: Callable[[str], None] = error,
     ) -> int:
         """Close the given accounts' windows and open them again; ``--all``
         restarts the windows that are open and opens no other.
@@ -349,7 +343,7 @@ class DesktopManager:
         account with none once it exits. Returns 1 when any requested
         account could not be restarted.
         """
-        targets = self._targets(identifiers, all_accounts, report)
+        targets = self._targets(identifiers, all_accounts)
         failed = any(t is None for t in targets)
         for target in targets:
             if target is None:
@@ -360,13 +354,13 @@ class DesktopManager:
             pids_of = self._pids_of(data_dir)
             if quit_instance(data_dir, platform=self.platform, pids_of=pids_of):
                 if not wait_closed(data_dir, platform=self.platform, pids_of=pids_of):
-                    report(f"  {label}: its window is still closing; not reopened")
+                    error(f"  {label}: its window is still closing; not reopened")
                     failed = True
                     continue
                 print(f"  {label} {accent('closed')}")
             elif all_accounts:
                 continue
-            failed = bool(self.open([number], report=report)) or failed
+            failed = bool(self.open([number])) or failed
         return 1 if failed else 0
 
     def open_profile_dirs(self) -> dict[str, list[int]]:

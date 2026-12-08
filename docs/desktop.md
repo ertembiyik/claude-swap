@@ -18,7 +18,7 @@ cswap desktop --restart 2       # close and reopen it, so it rereads the shared 
 cswap desktop --sync-envs 2 --from 1   # give account 2 a copy of account 1's Code tab environments
 ```
 
-On macOS the account your normal app is signed in as has that app as its window: `cswap desktop N` for it brings the normal app forward or starts it, and `--quit` and `--restart` act on it. The [menu bar](menubar.md#claude-desktop) lists the same windows.
+On macOS the account your normal app is signed in as has that app as its window: `cswap desktop N` for it brings the normal app forward or starts it, and `--quit` and `--restart` act on it.
 
 `cswap switch` and `cswap auto` do not touch the desktop app. They change the login of the command line and the IDE extensions, as before.
 
@@ -56,7 +56,7 @@ Every window uses your normal `~/.claude` and `~/.claude.json`, like the command
 
 Conversations started in the VS Code extension can be opened from a window's Code tab with `/resume`, in a Local environment. This was seen with one account.
 
-On macOS every window lists the same Code tab sessions as the normal app (setting `desktop.shareSessions`, on by default). The app keeps its local sessions, agent-mode state and Spaces keys per account inside its data folder, so each window's folder links to the normal app's copies, and the session index, which the app lists only from a real folder per account, is copied between the accounts whenever a window opens and on each menu bar refresh. A window reads that index only when it starts: `cswap desktop --restart N` (or Option-click its row in the menu bar) makes an open window pick up what the others saved. A copy made while a window is open only adds sessions; replacing and deleting wait until that window is closed. With the setting off, or on Windows, each window keeps its own list.
+On macOS every window lists the same Code tab sessions as the normal app (setting `desktop.shareSessions`, on by default). The app keeps its local sessions, agent-mode state and Spaces keys per account inside its data folder, so each window's folder links to the normal app's copies, and the session index, which the app lists only from a real folder per account, is copied between the accounts whenever a window opens. A window reads that index only when it starts: `cswap desktop --restart N` makes an open window pick up what the others saved. A copy made while a window is open only adds sessions; replacing and deleting wait until that window is closed. With the setting off, or on Windows, each window keeps its own list.
 
 The Code tab's environments (a named folder or SSH target with its model, effort and worktree choices) belong to the account that made them and are not shared. `cswap desktop --sync-envs N --from M` replaces account N's environments with a copy of account M's, with their SSH connections and, on macOS, their environment variables (macOS asks once before cswap reads the app's key from the Keychain); `desktop.envSource` names the default `--from`, and `--all` does every other account. The target's windows must be closed. Its previous state is kept under `history-conflicts/` in the backup directory.
 

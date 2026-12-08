@@ -23,7 +23,6 @@
 > **This is a fork** of [realiti4/claude-swap](https://github.com/realiti4/claude-swap), kept as ordinary commits on top of its `main`. It adds:
 >
 > - **Claude Desktop for several accounts at once**: `cswap desktop --all`, `--quit`, `--restart`; every window lists the same Code tab sessions (macOS); the account your normal app is signed in as uses that app; `--sync-envs` copies the Code tab environments from one account to another. See [docs/desktop.md](docs/desktop.md).
-> - **A compact menu bar** with a row per account, each account's Desktop window one click away (Option-click to restart it), and a two-bar usage icon. See [docs/menubar.md](docs/menubar.md#claude-desktop).
 > - **`cswap chrome N`**: Chrome as a stored account, in its own profile with its own Claude in Chrome extension.
 > - **`cswap refresh`**: fetch usage now, ignoring the poll schedule.
 >
