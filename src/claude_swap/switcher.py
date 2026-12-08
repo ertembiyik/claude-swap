@@ -540,70 +540,6 @@ def _bar_row_widths(
         labels.append(login_row[0])
         tails.append(len(login_row[1]))
     return labels, tails
-def _deadline_note(ts: float) -> str | None:
-    """"02:07 (in 52m)" for an absolute epoch deadline, in local time; None
-    for one no clock can show (an absurd ``Retry-After`` overflows it)."""
-    from datetime import datetime, timezone
-
-    try:
-        when = datetime.fromtimestamp(ts, tz=timezone.utc)
-        # Local time can overflow too: a UTC year-9999 deadline, east of UTC.
-        countdown, clock = oauth.format_reset(when.isoformat())
-    except (OverflowError, OSError, ValueError):
-        return None
-    return f"{clock} (in {countdown})"
-
-
-def _refresh_outcome_lines(
-    entry: UsageEntry, record: FetchRecord | None
-) -> tuple[list[str], bool]:
-    """Styled lines for one account after a forced refresh, and whether the
-    refresh succeeded.
-
-    A fresh measurement renders exactly like ``list``. A failure names its
-    cause and, for a 429, the server's ``Retry-After`` deadline (the local
-    backoff when the server sent none), then the last measurement it keeps
-    serving. No record means the store did not hand us the slot: a dead
-    token or a static state shows as its sentinel, otherwise another cswap
-    process holds the fetch lease this instant.
-    """
-    if record is not None and record.error is None and record.sentinel is None:
-        return _usage_entry_lines(entry), True
-    if record is None and entry.sentinel is None:
-        headline = "not refreshed — another cswap process is fetching this account; run again in a moment"
-    elif record is None or record.sentinel is not None:
-        sentinel = entry.sentinel or record.sentinel or ""
-        headline = SENTINEL_NOTES.get(sentinel, sentinel)
-    elif record.error == "http-429":
-        # ``Retry-After: 0`` on a 429 is the endpoint's saturated-budget
-        # edge, not "retry now": the store waits its own backoff there
-        # (``_failure_backoff_s``), so that is the deadline to show.
-        server = (
-            _deadline_note(time.time() + record.retry_after_s)
-            if record.retry_after_s else None
-        )
-        local = (
-            _deadline_note(entry.backoff_until)
-            if entry.backoff_until is not None else None
-        )
-        if server is not None:
-            headline = f"rate limited (HTTP 429) — the server allows a retry after {server}"
-        elif local is not None:
-            headline = (
-                "rate limited (HTTP 429) — no usable Retry-After from the server; "
-                f"backing off until {local}"
-            )
-        else:
-            headline = "rate limited (HTTP 429)"
-    else:
-        headline = f"refresh failed ({ERROR_NOTES.get(record.error, record.error)})"
-    out = [yellowed(headline)]
-    last_seen = last_seen_note(entry)
-    # Same guard as _usage_entry_lines: an API-key account has no quota, so
-    # a usage row it once carried is never shown.
-    if last_seen is not None and entry.sentinel != USAGE_API_KEY:
-        out.append(f"{dimmed('└')} {muted(last_seen)}")
-    return out, False
 
 
 def _label_token_status(source: str, credentials: str) -> str | None:
@@ -6942,16 +6878,8 @@ class ClaudeAccountSwitcher:
         fetch: set[str] | None = None,
         *,
         scheduled: bool = False,
-        force: bool = False,
-        records_out: dict[str, FetchRecord] | None = None,
     ) -> dict[str, UsageEntry]:
         """Store-backed usage collection: one :class:`UsageEntry` per account.
-
-        ``force`` (``cswap refresh``) fetches every member of ``fetch`` now,
-        past the serve TTL, the poll plan, any failure backoff and any
-        ``import-usage`` hold (see ``UsageStore.reserve``); ``records_out``
-        receives each accepted fetch's raw :class:`FetchRecord`, which is
-        where a 429's ``Retry-After`` lives.
 
         ``fetch=None`` (on-demand callers: ``--list``/``--status``/switch
         strategies, dashboards) makes every account a candidate but respects
@@ -7045,7 +6973,6 @@ class ClaudeAccountSwitcher:
                 respect_plans=False,
                 repair_overslept=scheduled,
                 struck_ok=struck_ok,
-                force=force,
             )
         # An expired ACTIVE credential that cannot reach the fetch path (and
         # its locked refresh) this tick — failure backoff, a concurrent
@@ -7086,8 +7013,6 @@ class ClaudeAccountSwitcher:
             accepted_records = {
                 num: record for num, record in records.items() if num in accepted
             }
-            if records_out is not None:
-                records_out.update(accepted_records)
             for num, record in accepted_records.items():
                 if record.sentinel is not None:
                     sentinels[num] = record.sentinel
@@ -7950,68 +7875,6 @@ class ClaudeAccountSwitcher:
             tails.extend(block_tails)
         layout = list_view.make_layout(indent, threshold, weekly_threshold, labels, tails)
         return layout if layout.fits else None
-    def refresh_usage(self, identifiers: list[str] | None = None) -> int:
-        """``cswap refresh [num|email ...]``: fetch usage for the given accounts
-        (default: all) right now, and say per account what came back.
-
-        ``list`` serves the cached measurement while an account is inside
-        the serve TTL, its poll plan, or a failure backoff — after a 429 that
-        is an hour or more of "· 1h ago" with no way to ask again. This
-        bypasses all three gates, and an ``import-usage`` hold too
-        (``UsageStore.reserve(force=True)``), but keeps the fetches
-        independent: every account is claimed, fetched, recorded and
-        reported on its own before the next one starts, so a 429 or a slow
-        answer on one never holds back another's result, and a
-        rate-limited account reports the server's own ``Retry-After``
-        deadline instead of the vaguer local backoff. Returns the exit code:
-        1 when any requested account could not be refreshed.
-        """
-        if not self.sequence_file.exists():
-            print(dimmed("No accounts are managed yet."))
-            return 1
-        accounts_info = self._build_accounts_info()
-        by_num = {str(info[0]): info for info in accounts_info}
-        if not by_num:
-            # sequence.json outlives the last removed account.
-            print(dimmed("No accounts are managed yet."))
-            return 1
-        if identifiers:
-            selected: list[str] = []
-            for ident in identifiers:
-                num = self._resolve_account_identifier(ident)
-                if num is None or num not in by_num:
-                    error(f"Error: account not found: {ident}")
-                    return 1
-                if num not in selected:
-                    selected.append(num)
-        else:
-            selected = list(by_num)
-
-        failed = 0
-        # The same rows as ``list``, so ``ui.orgTag`` decides the tag here too.
-        tag_mode = load_ui_settings(self.backup_dir).org_tag
-        emails = [info[1] for info in accounts_info]
-        print(bolded("Accounts:"))
-        for i, num in enumerate(selected):
-            _n, email, org_name, org_uuid, is_active, _c, alias = by_num[num]
-            tag = self._tag_suffix(tag_mode, emails, email, org_name, org_uuid)
-            label = f"{accent(alias)} ({email})" if alias else email
-            marker = f" {bold_accent('(active)')}" if is_active else ""
-            print(f"  {num}: {label}{tag}{marker}", flush=True)
-            # One collector pass per account: handing it the whole selection
-            # would fetch them side by side and report nothing until the
-            # slowest one answered.
-            records: dict[str, FetchRecord] = {}
-            entries = self._collect_usage_entries(
-                [by_num[num]], fetch={num}, force=True, records_out=records
-            )
-            lines, ok = _refresh_outcome_lines(entries[num], records.get(num))
-            failed += 0 if ok else 1
-            for line in lines:
-                print(f"     {line}")
-            if i < len(selected) - 1:
-                print()
-        return 1 if failed else 0
 
     def _active_account_usage(
         self,

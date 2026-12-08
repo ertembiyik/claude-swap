@@ -516,46 +516,6 @@ def _unmap_command(argv: list[str]) -> None:
         sys.exit(130)
 
 
-def _refresh_command(argv: list[str]) -> None:
-    """Handle `cswap refresh [num|email ...]` — fetch usage now.
-
-    `list` serves the cached measurement while an account is fresh, not yet
-    poll-due, or in a failure backoff; after a 429 that is an hour of stale
-    numbers with nothing to do about it. This fetches the given accounts
-    (default all) unconditionally, each on its own, and reports a
-    rate-limited account's server-side Retry-After deadline.
-    """
-    parser = argparse.ArgumentParser(
-        prog=f"{_prog_name()} refresh",
-        description=(
-            "Fetch usage for the given accounts (default: all) right now, "
-            "ignoring the poll schedule, any failure backoff and any "
-            "import-usage hold. Accounts "
-            "are refreshed independently; a rate-limited one reports when "
-            "the server allows a retry. Exits 1 if any account could not "
-            "be refreshed."
-        ),
-    )
-    parser.add_argument(
-        "accounts",
-        nargs="*",
-        metavar="num|email",
-        help="Accounts to refresh (number, alias or email); default: all",
-    )
-    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
-    args = parser.parse_args(argv)
-
-    try:
-        switcher = ClaudeAccountSwitcher(debug=args.debug)
-        _guard_root(switcher)
-        code = switcher.refresh_usage(args.accounts)
-    except ClaudeSwitchError as e:
-        error(f"Error: {e}")
-        sys.exit(1)
-    if code:
-        sys.exit(code)
-
-
 def _unclaimed_command(argv: list[str]) -> None:
     """Handle `cswap unclaimed [--purge ID]` — inspect or drop a stash row.
 
@@ -1829,9 +1789,6 @@ def main() -> None:
     if argv and argv[0] == "desktop":
         _desktop_command(argv[1:])
         return
-    if argv and argv[0] == "refresh":
-        _refresh_command(argv[1:])
-        return
     if argv and argv[0] == "alias":
         _alias_command(argv[1:])
         return
@@ -1868,7 +1825,6 @@ Commands:
   %(prog)s help                       show this help
   %(prog)s list                       list managed accounts
   %(prog)s status                     show current account
-  %(prog)s refresh [num|email ...]    fetch usage now, ignoring the poll schedule
   %(prog)s switch                     rotate to the next account
   %(prog)s switch <num|email>         switch to a specific account
   %(prog)s add                        add the account Claude Code is signed in as
